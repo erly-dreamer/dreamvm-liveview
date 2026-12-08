@@ -3,8 +3,9 @@
 
 use dreamvm_core_bif::BIF_RAW;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock, PoisonError, RwLock};
 
 use crate::render::{ContentContext, DynamicValue as D, Prepared, admit_dynamics};
 use crate::view::{
@@ -62,6 +63,9 @@ pub(crate) const STREAM_DELETE_NODES: usize = 5;
 const RESERVED_ASSIGN_KEYS: &[&str] = &["flash", "live_action", "streams"];
 
 static VIEW_INDEX: OnceLock<HashMap<&'static str, Option<&'static Registration>>> = OnceLock::new();
+static HAS_EXPLICIT_LIVEVIEWS: AtomicBool = AtomicBool::new(false);
+static EXPLICIT_LIVEVIEWS: LazyLock<RwLock<HashMap<&'static str, &'static LiveViewRegistration>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 thread_local! {
     static STATIC_ATOM_CACHE: RefCell<HashMap<(usize, usize, u64), u32>> =
@@ -253,6 +257,7 @@ type Callback = for<'a> fn(TurnArgs<'a>, &mut MountCtx<'a>) -> Result<StartedSte
 #[derive(Clone, Copy)]
 pub struct Registration {
     name: &'static str,
+    type_id: fn() -> core::any::TypeId,
     limits: fn() -> Limits,
     template: fn() -> (&'static [&'static str], u64, bool, ContentContext),
     mount: Callback,
@@ -263,6 +268,127 @@ pub struct Registration {
 }
 
 inventory::collect!(Registration);
+
+/// A descriptor for linker-safe explicit registration with [`register_views`].
+///
+/// Build one with [`LiveViewRegistration::of`] for any type implementing
+/// [`LiveView`]. The descriptor holds immutable compiled callbacks and can be
+/// shared across threads.
+#[derive(Clone, Copy)]
+pub struct LiveViewRegistration(Registration);
+
+impl LiveViewRegistration {
+    /// Build a descriptor for `V`.
+    #[must_use]
+    pub const fn of<V: LiveView>() -> Self {
+        Self(Registration::of::<V>())
+    }
+
+    /// The view key selected by the Phoenix session ([`LiveView::NAME`]).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    /// The view name and its static template fingerprint.
+    #[must_use]
+    pub fn fingerprint(&self) -> (&'static str, u64) {
+        let (_, fingerprint, _, _) = (self.0.template)();
+        (self.name(), fingerprint)
+    }
+}
+
+impl core::fmt::Debug for LiveViewRegistration {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("LiveViewRegistration")
+            .field(&self.name())
+            .finish()
+    }
+}
+
+/// Failure from [`register_views`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationError {
+    /// Distinct view types or ambiguous inventory entries share a view name.
+    DuplicateName {
+        /// The colliding view key.
+        name: &'static str,
+    },
+}
+
+impl core::fmt::Display for RegistrationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::DuplicateName { name } => write!(f, "duplicate LiveView name: {name:?}"),
+        }
+    }
+}
+
+impl std::error::Error for RegistrationError {}
+
+/// Register a batch of linked Rust LiveViews without relying on `inventory`
+/// link-time collection. Call this before starting the VM that serves them.
+///
+/// Registering the same type under the same name is idempotent, including
+/// when the type is already registered through `inventory`.
+///
+/// # Errors
+///
+/// Returns [`RegistrationError::DuplicateName`] if any name binds to a
+/// different type within the batch or in a registered view, or if multiple
+/// inventory entries already use that name. A rejected batch adds no views.
+pub fn register_views(views: &'static [LiveViewRegistration]) -> Result<(), RegistrationError> {
+    if views.is_empty() {
+        return Ok(());
+    }
+
+    // Validate the batch and retain first occurrences in slice order.
+    let mut batch = Vec::new();
+    let mut types = HashMap::new();
+    for entry in views {
+        let name = entry.name();
+        let type_id = (entry.0.type_id)();
+        match types.entry(name) {
+            Entry::Vacant(slot) => {
+                slot.insert(type_id);
+                batch.push((name, entry));
+            }
+            Entry::Occupied(slot) if *slot.get() != type_id => {
+                return Err(RegistrationError::DuplicateName { name });
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+
+    // Inventory is immutable, so check it before taking the write lock.
+    let inventory_index = view_index();
+    for &(name, entry) in &batch {
+        match inventory_index.get(name) {
+            None => {}
+            Some(Some(existing)) if (existing.type_id)() == (entry.0.type_id)() => {}
+            Some(_) => return Err(RegistrationError::DuplicateName { name }),
+        }
+    }
+
+    // Validate and insert under one guard so concurrent batches commit atomically.
+    let mut map = EXPLICIT_LIVEVIEWS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for &(name, entry) in &batch {
+        if let Some(existing) = map.get(name)
+            && (existing.0.type_id)() != (entry.0.type_id)()
+        {
+            return Err(RegistrationError::DuplicateName { name });
+        }
+    }
+    for (name, entry) in batch {
+        map.entry(name).or_insert(entry);
+    }
+    drop(map);
+    HAS_EXPLICIT_LIVEVIEWS.store(true, Ordering::Release);
+
+    Ok(())
+}
 
 impl Registration {
     /// Returns the registered LiveView name.
@@ -279,6 +405,7 @@ impl Registration {
     pub const fn of<V: LiveView>() -> Self {
         Self {
             name: V::NAME,
+            type_id: core::any::TypeId::of::<V>,
             limits: V::limits,
             template: || {
                 let t = V::template();
@@ -692,10 +819,17 @@ fn view_index() -> &'static HashMap<&'static str, Option<&'static Registration>>
 
 fn find(turn: &TurnArgs<'_>) -> Result<(&'static Registration, ProjectionBudget), ViewError> {
     turn.with_text(0, &ProjectionBudget::default(), |key| {
-        let view = view_index()
-            .get(key)
-            .copied()
-            .flatten()
+        let explicit = if HAS_EXPLICIT_LIVEVIEWS.load(Ordering::Acquire) {
+            EXPLICIT_LIVEVIEWS
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .map(|&entry| &entry.0)
+        } else {
+            None
+        };
+        let view = explicit
+            .or_else(|| view_index().get(key).copied().flatten())
             .ok_or_else(ViewError::unknown_view)?;
         let budget = view.budget();
         budget.nodes(1)?;

@@ -52,6 +52,7 @@ mod render;
 mod view;
 
 pub use budget::{Limits, MapLookupBudget, ProjectionBudget};
+pub use dispatch::{LiveViewRegistration, RegistrationError, register_views};
 pub use dreamvm_liveview_macro::{Assigns, Field, LiveEvent, heex, heex_svg, live_view};
 pub use field::{Field, Value};
 pub use fragment::SafeFragment;
@@ -989,11 +990,11 @@ pub mod prelude {
         Assigns, AttributeHref, AttributeNumber, AttributeText, ClassList, Component,
         ComponentAssigns, Dynamic, EventOutcome, ExternalUrl, Field, FlashOp, HostAssign, Href,
         InputType, InternalRoute, KeyedRows, Limits, LiveEvent, LiveStream, LiveView,
-        LiveViewError, MountCtx, MountDecision, Never, NoEvent, NoInfo, ParamsDecision, Payload,
-        ProjectionBudget, RowKey, SafeFragment, StreamInsert, StreamKey, StreamRow, SvgFragment,
-        SvgNumber, SvgPath, Target, Template, Translate, Value, ViewBox, ViewCtx, ViewEffects,
-        ViewError, ViewErrorKind, ViewReady, heex, heex_svg, live_view, payload,
-        register_live_view,
+        LiveViewError, LiveViewRegistration, MountCtx, MountDecision, Never, NoEvent, NoInfo,
+        ParamsDecision, Payload, ProjectionBudget, RegistrationError, RowKey, SafeFragment,
+        StreamInsert, StreamKey, StreamRow, SvgFragment, SvgNumber, SvgPath, Target, Template,
+        Translate, Value, ViewBox, ViewCtx, ViewEffects, ViewError, ViewErrorKind, ViewReady, heex,
+        heex_svg, live_view, payload, register_live_view, register_views,
     };
 }
 
@@ -1493,6 +1494,9 @@ fn hamt_lookup_binary_budgeted<'a>(
 mod doc_pages {
     #[doc = include_str!("../../../docs/guides/phoenix-liveview.md")]
     pub struct GuidePhoenixLiveView;
+
+    #[doc = include_str!("../../../docs/reference/rust-sdk/liveview.md")]
+    pub struct ReferenceLiveView;
 }
 
 #[cfg(test)]

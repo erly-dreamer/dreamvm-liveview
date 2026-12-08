@@ -86,6 +86,37 @@ Phoenix will look up. A synchronous `mount` returns the initial page directly,
 so the runtime doesn't allocate an async task for it. `Result<..., ViewError>`
 means the callback returns either its prepared page or a view error.
 
+### Register views from another Rust crate
+
+In a multi-crate workspace, a view may live in a Rust library crate compiled
+to an `.rlib` (a compiled Rust static library archive). The linker can discard
+the object file that `#[live_view]` uses for automatic registration. With
+`dreamvm-liveview = "0.1"`, the Rust executable that starts DreamVM can
+reference the view directly.
+
+1. Make `Notebook` public and re-export it from the view crate's `lib.rs`
+   with `pub use notebook::Notebook;`. Keep its `#[live_view]` implementation
+   and `MountCtx` callback as shown above.
+2. In the executable crate, define the list of views and call `register_views`
+   before starting DreamVM.
+
+```rust
+use dreamvm_liveview::prelude::{LiveViewRegistration, RegistrationError, register_views};
+use pulse_views::Notebook;
+
+static VIEWS: &[LiveViewRegistration] = &[LiveViewRegistration::of::<Notebook>()];
+
+fn main() -> Result<(), RegistrationError> {
+    register_views(VIEWS)?;
+    // Start DreamVM here.
+    Ok(())
+}
+```
+
+If the linker also keeps the attribute's registration for `Notebook`,
+registering the same type succeeds. If two different view types use the same
+name, the entire list is rejected.
+
 ## Bind the name to a URL
 
 Create `lib/pulse_web/notebook_live.ex`. The string in this module must match

@@ -399,6 +399,54 @@ An async handler receives `ViewCtx`.
   check them against the derived event names. `LiveView::assert_events_valid()`
   checks the view's template when called from Rust.
 
+## Explicit view registration for library crates
+
+In `dreamvm-liveview` 0.1, `#[live_view]` and `register_live_view!` both use
+`inventory` for link-time registration. The linker can discard an object file
+from an `.rlib` (a compiled Rust static library archive) if nothing in the
+executable references it. Define `LiveViewRegistration` descriptors in a static
+slice to keep a reference to each view's compiled callbacks. Call
+`register_views` in the Rust executable before starting DreamVM.
+
+```rust
+use dreamvm_liveview::prelude::*;
+
+#[derive(Assigns)]
+struct CounterAssigns { count: i64 }
+
+struct Counter;
+
+#[live_view(name = "counter")]
+impl Counter {
+    fn render() -> &'static Template<CounterAssigns> {
+        heex!(CounterAssigns, "<p>{@count}</p>")
+    }
+
+    fn mount(_: (), ctx: &MountCtx<'_>) -> Result<ViewReady<CounterAssigns>, ViewError> {
+        Ok(ctx.view_ready(CounterAssigns { count: 0 }))
+    }
+}
+
+static VIEWS: &[LiveViewRegistration] = &[LiveViewRegistration::of::<Counter>()];
+
+fn main() -> Result<(), RegistrationError> {
+    register_views(VIEWS)?;
+    Ok(())
+}
+```
+
+- `LiveViewRegistration::of::<V>()` is a `const` constructor for any
+  `V: LiveView`. The descriptor is `Copy + Clone + Debug`. Use `name()` for
+  the Phoenix view key and `fingerprint()` for the key and template fingerprint.
+- Registering the same type by name is idempotent within a slice, across calls,
+  and alongside the registration from `#[live_view]` or `register_live_view!`.
+- A batch adds all its entries atomically. A name already claimed by a
+  different type, or made ambiguous by multiple inventory entries, returns
+  `RegistrationError::DuplicateName` and rejects the whole batch. Within each
+  validation phase, the first collision in slice order is reported.
+- Linked dispatch checks the explicit table before inventory. The host's dev
+  router serves hot-reloaded views when linked dispatch cannot resolve the name.
+
 ## Related reading
 
 - [Phoenix and LiveView guide](../../guides/phoenix-liveview.md)
