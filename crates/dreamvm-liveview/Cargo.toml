@@ -18,15 +18,15 @@ beam_fixtures = [
 ]
 
 [dependencies]
-dreamvm = { version = "=0.1.0-dev", default-features = false, features = ["beam-core"] }
-dreamvm-core-bif = "=0.1.0-dev"
+dreamvm = { version = "0.1.0", default-features = false, features = ["beam-core"] }
+dreamvm-core-bif = "0.1.0"
 dreamvm-liveview-macro.workspace = true
 inventory.workspace = true
 
 [dev-dependencies]
-dreamvm = { version = "=0.1.0-dev", default-features = false, features = ["dev-reload"] }
-dreamvm-host-runtime = { version = "=0.1.0-dev", default-features = false, features = ["dev-reload-builder"] }
-erly-beam = "=0.1.0-dev"
+dreamvm = { version = "0.1.0", default-features = false, features = ["dev-reload"] }
+dreamvm-host-runtime = { version = "0.1.0", default-features = false, features = ["dev-reload-builder"] }
+erly-beam = "0.1.0"
 tempfile = { workspace = true }
 trybuild = { workspace = true }
 

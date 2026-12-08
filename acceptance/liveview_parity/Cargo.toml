@@ -7,13 +7,13 @@ edition = "2024"
 publish = false
 
 [dependencies]
-dreamvm = "=0.1.0-dev"
+dreamvm = "0.1.0"
 dreamvm-liveview = { path = "../../crates/dreamvm-liveview" }
 
 [dev-dependencies]
-dreamvm = { version = "=0.1.0-dev", features = ["dev-reload"] }
-dreamvm-host-runtime = { version = "=0.1.0-dev", default-features = false, features = ["dev-reload-builder"] }
-dreamvm-test = { version = "=0.1.0-dev", default-features = false }
+dreamvm = { version = "0.1.0", features = ["dev-reload"] }
+dreamvm-host-runtime = { version = "0.1.0", default-features = false, features = ["dev-reload-builder"] }
+dreamvm-test = { version = "0.1.0", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12", "logging"] }
 rustls-pemfile = "2"

@@ -6,7 +6,7 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
-dreamvm = "=0.1.0-dev"
+dreamvm = "0.1.0"
 dreamvm-liveview = { path = "../../../../crates/dreamvm-liveview" }
 
 [lints.rust]
