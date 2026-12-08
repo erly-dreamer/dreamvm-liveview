@@ -28,6 +28,7 @@ impl Status {
         heex!(Page, "<h1>{@title}</h1>")
     }
 
+    // With no connect or route parameters declared, `_: ()` ignores the empty input.
     fn mount(_: (), ctx: &MountCtx<'_>) -> Result<ViewReady<Page>, ViewError> {
         Ok(ctx.view_ready(Page { title: "Service status".into() }))
     }

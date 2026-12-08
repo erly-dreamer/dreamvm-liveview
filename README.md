@@ -28,13 +28,10 @@ dreamvm-liveview = "0.1"
 For this checkout, place the [DreamVM repository](https://github.com/erly-dreamer/dreamvm)
 beside it as `../dreamvm` so Cargo can resolve the workspace dependencies.
 Install the pinned tools with `mise install`, then run the checks from this
-repository's root.
+repository's root. If you set `CARGO_TARGET_DIR`, use an absolute path
+outside the checkout.
 
 ```sh
-export CARGO_TARGET_DIR="$HOME/dream-liveview-disk"
-export TMPDIR="$CARGO_TARGET_DIR/tmp"
-export ERL_CRASH_DUMP=/dev/null CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=4
-mkdir -p "$TMPDIR"
 mise exec -- just check
 ```
 

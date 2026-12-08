@@ -30,8 +30,9 @@ while you're looking at the same page.
 | [3. Render streams, SVG, and components](03-streams-svg-and-components.md) | Update keyed rows, append a stream item, and draw a chart with checked markup. |
 | [4. Reload and test a view](04-dev-reload-and-testing.md) | Change a running Rust view and test its HTML and connected behavior. |
 
-If you're coming from Elixir, start at the router in chapter 1 to see where
-an ordinary LiveView module calls Rust. If you're coming from Rust, the same
-chapter starts with the library and shows where Phoenix keeps its state.
+If you're coming from Elixir, start at [the router in chapter 1](01-first-rust-liveview.md#bind-the-name-to-a-url)
+to see where an ordinary LiveView module calls Rust. If you're coming from
+Rust, the same chapter starts with the library and shows where Phoenix keeps
+its state.
 Keep the [Rust SDK reference](../../reference/rust-sdk/liveview.md) handy for
 the exact callback contracts and allowed template elements.

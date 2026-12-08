@@ -74,11 +74,12 @@ impl Notebook {
 }
 ```
 
+`#[derive(Assigns)]` describes the page state that `heex!` renders, while
+`#[derive(Field)]` lets Rust decode an input or message record such as `Connect`.
 Phoenix keeps the values it needs for rendering on the socket as **assigns**.
-`#[derive(Assigns)]` maps those values to the fields of `Page`. HEEx is
-Phoenix's HTML-aware template language. The Rust macro `heex!` checks markup
-and field names at compile time, so changing
-`{@note}` to `{@notes}` points you back to the template during the build.
+HEEx is Phoenix's HTML-aware template language. The Rust macro `heex!` checks
+markup and field names at compile time, so changing `{@note}` to `{@notes}`
+points you back to the template during the build.
 
 `#[live_view]` implements the callback interface and registers the name that
 Phoenix will look up. A synchronous `mount` returns the initial page directly,
@@ -96,6 +97,9 @@ defmodule PulseWeb.NotebookLive do
 end
 ```
 
+Elixir's `use DreamVM.LiveView, view: "notebook"` invokes a macro that
+generates the Phoenix LiveView callbacks and forwards them to the Rust view.
+
 The Phoenix router maps incoming URLs to handlers. In
 [Pulse's router](../../../examples/phoenix-rust-liveview/lib/pulse_web/router.ex),
 add the second route inside the existing browser scope. A `live_session`
@@ -108,6 +112,9 @@ live_session :default do
 end
 ```
 
+`:index` is a Phoenix live-action atom, a name the router gives this use of
+the view.
+
 From the Pulse example directory, run `dreamvm dev` and visit
 <http://127.0.0.1:4000/notes>. View the page source to find
 `<h1>Service notebook</h1>`, then inspect the heading on the connected page.
@@ -116,7 +123,8 @@ document, and the second mount started the process that will handle your
 clicks.
 
 If a request misses the notebook, ask the router which path it matched.
-In the application's Elixir shell, match the route against the expected path.
+The terminal running `dreamvm dev` is the interactive Elixir shell (IEx).
+Enter this expression there to check the route.
 
 ```elixir
 %{route: "/notes"} = Phoenix.Router.route_info(PulseWeb.Router, "GET", "/notes", "127.0.0.1")
@@ -139,8 +147,10 @@ Inside that record, `label` is optional so the example's existing JavaScript
 client can omit it. A required string field must be sent on connection.
 
 When the initial page depends on another process, replace the synchronous
-mount with an `async fn mount`. This version uses Pulse's existing collector
-to show the current measurement round.
+mount with an `async fn mount` to read the current round from Pulse's collector.
+Change `&MountCtx<'_>` to `&mut ViewCtx<'_>`, build the result with
+`ctx.ready(...)` in place of `ctx.view_ready(...)`, and change the error type
+from `ViewError` to `LiveViewError`.
 
 ```rust
 async fn mount(
@@ -163,10 +173,12 @@ async fn mount(
 }
 ```
 
-The async callback gets owned input and a `ViewCtx` so it can wait for the
-collector on the LiveView process. Both mounts need the round to render this
-version. To do something only for the process that stays connected, such as
-subscribe to measurements, check `ctx.connected()` first.
+`atom("telemetry_collector")` names the registered BEAM process that
+receives the request. Like Elixir's `GenServer.call/3`, `ctx.call` takes the
+process name, request, and timeout. In Rust, `.await?` waits for the reply
+and returns early from `mount` on error. Both mounts need the round to render
+this page. To subscribe to measurements only in the process that stays
+connected, check `ctx.connected()` first.
 
 Continue with [forms, messages, and URLs](02-events-forms-flash-and-urls.md)
 to let a visitor change the note.

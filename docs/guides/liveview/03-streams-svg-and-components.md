@@ -27,6 +27,8 @@ fn fleet() -> Result<KeyedRows<ServiceRow>, ViewError> {
 ```
 
 This function can live in a Rust test that imports the Pulse library.
+`"edge".into()` converts the service ID to a `RowKey`, just as
+`RowKey::from(service)` does in the lookup below.
 `KeyedRows::new` checks for duplicate keys. Once the list exists, you
 can change the values and preserve the identities Phoenix uses for updates.
 
@@ -103,15 +105,30 @@ const LOG: &Template<Log> =
     heex!(Log, r#"<ol id="activity" phx-update="stream">{@entries}</ol>"#);
 ```
 
-Use `LOG` as the view's template, start the page with
-`Log { entries: LiveStream::new() }`, and initialize the stream in `mount` with
-`ctx.view_ready(page).stream(Log::ENTRIES, [] as [(&str, Entry); 0], StreamInsert::default())?`
-(or your initial rows). `LiveStream::new()` is only a compile-time marker, so
-Phoenix needs that initial `stream(...)` call on `mount` to define `:entries`
-before the first render or any later `stream_insert` / `stream_delete_by_dom_id`
-call. Give the container a static ID and put the stream slot directly inside it.
-Each row has a single root whose `id={@stream_dom_id}` takes its value from the
-insert operation.
+Use `LOG` as the view's template. The container's `phx-update="stream"`
+tells Phoenix's browser JavaScript to insert and delete individual rows
+without replacing the list. Give the container a static ID and put the stream
+slot directly inside it. Each row has a single root whose `id={@stream_dom_id}`
+takes its value from the insert operation.
+
+Initialize the stream in a synchronous `mount` using `ctx.view_ready(page)`.
+`LiveStream::new()` marks the field, and `stream(...)` defines `:entries` in
+Phoenix before the first render. Pass an empty iterator of `(dom_id, Entry)`
+pairs for an empty log, or supply your initial rows.
+
+```rust
+fn mount(_: (), ctx: &MountCtx<'_>) -> Result<ViewReady<Log>, ViewError> {
+    let page = Log { entries: LiveStream::new() };
+    ctx.view_ready(page).stream(
+        Log::ENTRIES,
+        std::iter::empty::<(&str, Entry)>(),
+        StreamInsert::default(),
+    )
+}
+```
+
+An async callback receives a `ViewCtx`. Pass it to this helper, which uses
+`ctx.ready(page)` to append a sample.
 
 ```rust
 fn append_sample(

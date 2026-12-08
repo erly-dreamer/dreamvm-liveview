@@ -6,8 +6,10 @@ already forwards these callbacks, so the changes all go in `notebook.rs`.
 
 ## Decode a form and answer its sender
 
-Replace `Notebook::render` with a form that sends the event `save`. The input
-name `draft[body]` tells Phoenix to nest the submitted text under `draft`.
+Replace `Notebook::render` with a form that sends the event `save`.
+`phx-submit` and `phx-click` are Phoenix HTML attributes that bind a form
+submission or a click to a named event. The input name `draft[body]` tells
+Phoenix to nest the submitted text under `draft`.
 
 ```rust
 fn render() -> &'static Template<Page> {
@@ -23,9 +25,9 @@ fn render() -> &'static Template<Page> {
 }
 ```
 
-Define the input types beside `Page`. Where `#[derive(Assigns)]` describes
-the page state, `#[derive(LiveEvent)]` maps browser event names to alternatives
-in a Rust enum. `#[derive(Field)]` describes the fields of the nested form.
+Define the input types beside `Page`. By default, `#[derive(LiveEvent)]` maps
+PascalCase Rust variants to `snake_case` event names, so `phx-submit="save"`
+selects `Event::Save`. `#[derive(Field)]` decodes the nested form fields.
 
 ```rust
 #[derive(Field)]
@@ -78,13 +80,15 @@ async fn handle_event(
 ```
 
 Submit a note and its text appears in the paragraph above the form. The reply
-acknowledges that submit, while the pushed event reaches browser listeners
-for `phx:note-updated`.
+acknowledges that submission. Phoenix's JavaScript client prepends `phx:`
+to server-pushed event names, so browser listeners receive `phx:note-updated`
+when Rust pushes `"note-updated"`.
 
 Use `payload! { ... }` for a one-off map or a named record like `Saved` for a
-shape you reuse. Only `handle_event` can reply to the browser. Phoenix stores
-short notices in the flash, which a LiveView layout can display beside the note.
-The adapter applies queued flash changes before navigation.
+shape you reuse. Only `handle_event` can reply to the browser. The adapter
+applies queued flash changes before navigation. Pulse's minimal `layouts.ex`
+omits flash banners, so inspect `put_flash` messages in `LiveViewTest` or
+render a banner from `@flash` in your layout.
 
 ## Let the URL select the service
 
@@ -128,20 +132,25 @@ It can read `ctx.live_action()`, await `ctx.call(...)`, then return
 
 ## Receive measurements from another process
 
-PubSub delivers broadcasts to processes subscribed to a topic. Define
-`struct SampleTopic(String);` beside the view to read a VM extension, a Rust
-value installed by the host. Subscribe before the async mount's collector call.
+PubSub delivers broadcasts to processes subscribed to a topic. Start with
+chapter 1's [`async fn mount`](01-first-rust-liveview.md#read-connection-data-or-wait-for-a-service),
+which takes `ctx: &mut ViewCtx<'_>` and returns
+`Result<ViewReady<Page>, LiveViewError>`.
+Keep `use dreamvm::prelude::atom;` in scope and subscribe to `"samples"`
+before the collector call. Elixir module names are BEAM atoms prefixed with
+`Elixir.`, so Rust names Pulse's PubSub server with `atom("Elixir.Pulse.PubSub")`.
 
 ```rust
 if ctx.connected() {
-    let topic = ctx.extension::<SampleTopic>()
-        .map_or_else(|| "samples".to_owned(), |setting| setting.0.clone());
-    dreamvm_liveview::pubsub::subscribe(ctx, atom("Elixir.Pulse.PubSub"), topic).await?;
+    let server = atom("Elixir.Pulse.PubSub");
+    dreamvm_liveview::pubsub::subscribe(ctx, server, "samples".into()).await?;
 }
 ```
 
-The connected process now receives samples. For required configuration,
-`try_extension` can diagnose dev-reload restrictions. Define `Info` beside the view.
+Define `Info` beside the view to decode messages delivered to the connected
+process. For enum variants with named fields, `#[derive(Field)]` decodes a
+`{:variant_name, %{...}}` tuple. The atom selects the variant and the map
+supplies its fields, so `{:sample, %{...}}` becomes `Info::Sample { ... }`.
 
 ```rust
 #[derive(Field)]
@@ -163,7 +172,8 @@ async fn handle_info(
 }
 ```
 
-With the notebook open, send a sample from the app's Elixir shell.
+With the notebook open in the browser, send a sample from the interactive
+Elixir shell (IEx) that `dreamvm dev` opens in its terminal.
 
 ```elixir
 Phoenix.PubSub.broadcast(Pulse.PubSub, "samples", {:sample, %{service: "search", latency_ms: 420}})
