@@ -185,7 +185,7 @@ fn event(node: &Node, name: &str, payload: impl Encode, want: Option<&str>) -> O
         OwnedTerm::encode(&State::empty()).unwrap(),
     ];
     assert_refused(
-        node.eval_blocking::<OwnedTerm, OwnedTerm>(
+        node.eval_blocking::<OwnedTerm>(
             "dreamvm_liveview",
             "handle_event",
             &args,
@@ -414,7 +414,7 @@ fn alias_lookups_and_nested_records_share_candidate_byte_node_and_depth_limits()
         ];
         let state = decode_state(
             vm.node()
-                .eval_blocking::<OwnedTerm, OwnedTerm>(
+                .eval_blocking::<OwnedTerm>(
                     "dreamvm_liveview",
                     "mount",
                     &args,

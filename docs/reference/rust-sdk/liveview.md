@@ -325,7 +325,7 @@ any other shape reports a generic `WrongType`.
   `socket.assigns.live_action`, or `None` when the route declares no action.
   Available in `MountCtx` (mount, handle_params) and `ViewCtx` (handle_event,
   handle_info). Explicit `:nil` maps to `None`.
-- **`ViewCtx`:** `call`, `send`, `apply`, `apply_caught`, `apply_typed_caught`,
+- **`ViewCtx`:** `call`, `send`, `apply`, `apply_caught`, `apply_mfa_caught`,
   `call_fun`, `call_fun_caught`, `sleep`, `pdict_get`, and `pdict_put` run on
   the Phoenix process, as do `#[import(process)]` functions from
   `#[beam_module]`. `bif()` lends the underlying `BifAsyncCtx` to helpers

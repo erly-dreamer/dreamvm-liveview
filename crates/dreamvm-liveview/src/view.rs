@@ -15,7 +15,7 @@ use dreamvm::__private::imports::{
     AsyncProcessImportHost, BeamModuleImportDeclaration, DetachedTermSlab, ImportArgBuilder,
     ImportArgPack, ImportArgumentEncoder, ImportReply, PrepareProcessImportHost,
 };
-use dreamvm::__private::nif::core_codec::BeamCohortEncode;
+use dreamvm::__private::nif::core_codec::EvalArgs;
 use dreamvm::bif::{BeamRaised, BifAsyncCtx, BifCallError};
 use dreamvm::codec::{Decode, Encode};
 use dreamvm::imports::ImportError;
@@ -1295,20 +1295,18 @@ impl<'inv> ViewCtx<'inv> {
         self.bif.send(dest, msg)
     }
 
-    /// Call `module:function(args)` on this process. Use `apply_typed_caught`
-    /// when the arguments have different Rust types.
+    /// Call `module:function(args)` on this process.
     ///
     /// # Errors
     /// Returns [`BifCallError::Raised`] if the function raises. Propagating it
     /// with `?` raises the same exception in Phoenix.
-    pub fn apply<A, Resp>(
+    pub fn apply<Resp>(
         &mut self,
         module: &str,
         function: &str,
-        args: &[A],
+        args: impl EvalArgs,
     ) -> impl Future<Output = Result<Resp, BifCallError>> + Send + '_
     where
-        A: Encode,
         Resp: for<'de> Decode<'de>,
     {
         self.bif.apply(module, function, args)
@@ -1318,14 +1316,13 @@ impl<'inv> ViewCtx<'inv> {
     ///
     /// # Errors
     /// Returns [`BifCallError`] for failures other than a raised exception.
-    pub fn apply_caught<A, Resp>(
+    pub fn apply_caught<Resp>(
         &mut self,
         module: &str,
         function: &str,
-        args: &[A],
+        args: impl EvalArgs,
     ) -> impl Future<Output = Result<Result<Resp, BeamRaised>, BifCallError>> + Send + '_
     where
-        A: Encode,
         Resp: for<'de> Decode<'de>,
     {
         self.bif.apply_caught(module, function, args)
@@ -1336,30 +1333,27 @@ impl<'inv> ViewCtx<'inv> {
     ///
     /// # Errors
     /// Returns [`BifCallError`] for failures other than a raised exception.
-    pub fn apply_typed_caught<Resp, Args>(
+    pub fn apply_mfa_caught<Resp>(
         &mut self,
         target: impl Borrow<Mfa>,
-        args: Args,
+        args: impl EvalArgs,
     ) -> impl Future<Output = Result<Result<Resp, BeamRaised>, BifCallError>> + Send + '_
     where
-        Args: BeamCohortEncode,
         Resp: for<'de> Decode<'de>,
     {
-        self.bif.apply_typed_caught(target, args)
+        self.bif.apply_mfa_caught(target, args)
     }
 
     /// Call a BEAM fun on this process.
     ///
     /// # Errors
     /// Returns [`BifCallError::Raised`] if the fun raises.
-    pub fn call_fun<F, Args, Resp>(
+    pub fn call_fun<Resp>(
         &mut self,
-        fun: &F,
-        args: Args,
+        fun: &impl Encode,
+        args: impl EvalArgs,
     ) -> impl Future<Output = Result<Resp, BifCallError>> + Send + '_
     where
-        F: Encode,
-        Args: BeamCohortEncode,
         Resp: for<'de> Decode<'de>,
     {
         self.bif.call_fun(fun, args)
@@ -1369,14 +1363,12 @@ impl<'inv> ViewCtx<'inv> {
     ///
     /// # Errors
     /// Returns [`BifCallError`] for failures other than a raised exception.
-    pub fn call_fun_caught<F, Args, Resp>(
+    pub fn call_fun_caught<Resp>(
         &mut self,
-        fun: &F,
-        args: Args,
+        fun: &impl Encode,
+        args: impl EvalArgs,
     ) -> impl Future<Output = Result<Result<Resp, BeamRaised>, BifCallError>> + Send + '_
     where
-        F: Encode,
-        Args: BeamCohortEncode,
         Resp: for<'de> Decode<'de>,
     {
         self.bif.call_fun_caught(fun, args)

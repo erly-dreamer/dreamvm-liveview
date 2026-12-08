@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("TICK_SENT={pid}");
             }
             "snapshot" => {
-                let html = vm.node().eval_blocking::<Pid, String>(
+                let html = vm.node().eval_blocking::<String>(
                     "Elixir.Tokenboard.StructuralProbe",
                     "html",
                     std::slice::from_ref(pid),

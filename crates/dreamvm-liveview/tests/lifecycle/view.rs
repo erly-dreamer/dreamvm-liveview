@@ -51,7 +51,7 @@ async fn ask(ctx: &mut ViewCtx<'_>, ask: Ask, timeout: Duration) -> Result<Answe
 async fn mailbox(ctx: &mut ViewCtx<'_>) -> Result<Vec<Atom>, LiveViewError> {
     let pid = ctx.pid();
     let (_, messages): (Atom, Vec<Atom>) = ctx
-        .apply_typed_caught(
+        .apply_mfa_caught(
             Mfa::new(atom("erlang"), atom("process_info"), 2),
             (pid, atom("messages")),
         )
@@ -115,14 +115,14 @@ impl LiveView for LifecycleView {
             }
             Event::CaughtRaise => {
                 let raised = ctx
-                    .apply_caught::<_, i64>("erlang", "error", &[atom("refresh_failed")])
+                    .apply_caught::<i64>("erlang", "error", &[atom("refresh_failed")])
                     .await?
                     .expect_err("erlang:error/1 raises");
                 page = ask(ctx, Ask::Read, LONG).await?.page;
                 format!("caught {raised}")
             }
             Event::UncaughtRaise => {
-                ctx.apply::<_, i64>("erlang", "throw", &[atom("for_phoenix")])
+                ctx.apply::<i64>("erlang", "throw", &[atom("for_phoenix")])
                     .await?;
                 "unreachable".to_owned()
             }

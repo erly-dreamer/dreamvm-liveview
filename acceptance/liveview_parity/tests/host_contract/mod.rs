@@ -164,10 +164,10 @@ impl<const APP: usize> LiveView for AppView<APP> {
         let previous = std::mem::replace(&mut state.count, -999);
         let raise = [atom("for_phoenix")];
         if mode == "uncaught-raise" {
-            ctx.apply::<_, i64>("erlang", "error", &raise).await?;
+            ctx.apply::<i64>("erlang", "error", &raise).await?;
         }
         if mode == "caught-raise" {
-            let caught = ctx.apply_caught::<_, i64>("erlang", "error", &raise);
+            let caught = ctx.apply_caught::<i64>("erlang", "error", &raise);
             if caught.await?.is_ok() {
                 return Err(ViewError::invalid_field().into());
             }
