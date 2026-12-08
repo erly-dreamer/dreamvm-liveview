@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dreamvm::bif::BifCallError;
@@ -75,6 +76,16 @@ enum PrimitiveEvent {
     Ack,
 }
 
+#[derive(Field)]
+struct Ack {
+    count: usize,
+}
+
+#[derive(Field)]
+struct AckPush {
+    ratio: f64,
+}
+
 struct PrimitiveView;
 
 impl LiveView for PrimitiveView {
@@ -130,7 +141,7 @@ impl LiveView for PrimitiveView {
     async fn handle_event(
         event: PrimitiveEvent,
         mut assigns: PrimitiveAssigns,
-        _ctx: &mut ViewCtx<'_>,
+        ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         match event {
             PrimitiveEvent::AddTag { tag } => {
@@ -139,9 +150,15 @@ impl LiveView for PrimitiveView {
             }
             PrimitiveEvent::Ack => {
                 let count = assigns.counts.len();
-                Ok(ViewReady::new(assigns)
-                    .reply([("count", count)])?
-                    .push_event("acked", [("ratio", 0.75_f64)])?)
+                let ratio = *ctx
+                    .extension::<f64>()
+                    .ok_or_else(ViewError::invalid_field)?;
+                assert_eq!(ctx.try_extension::<f64>().unwrap().as_deref(), Some(&ratio));
+                ctx.reply_record(&Ack { count })?;
+                let ready = ctx
+                    .ready(assigns)
+                    .push_event_record("acked", &AckPush { ratio })?;
+                Ok(ready)
             }
         }
     }
@@ -271,16 +288,16 @@ mod liveview_bif {
 #[test]
 fn error_types_have_human_readable_display_and_error_impls() {
     let view_errors = [
-        ViewError::UnknownView,
-        ViewError::UnknownEvent,
-        ViewError::ProjectionRefused,
-        ViewError::InvalidField,
-        ViewError::InvalidContext,
-        ViewError::LimitExceeded,
-        ViewError::AllocationRefused,
-        ViewError::DuplicateKey,
-        ViewError::InvalidRoute,
-        ViewError::MultipleNavigation,
+        ViewError::unknown_view(),
+        ViewError::unknown_event(),
+        ViewError::projection_refused(),
+        ViewError::invalid_field(),
+        ViewError::invalid_context(),
+        ViewError::limit_exceeded(),
+        ViewError::allocation_refused(),
+        ViewError::duplicate_key(),
+        ViewError::invalid_route(),
+        ViewError::multiple_navigation(),
     ];
     for err in view_errors {
         let rendered = err.to_string();
@@ -294,7 +311,7 @@ fn error_types_have_human_readable_display_and_error_impls() {
     }
 
     for err in [
-        LiveViewError::from(ViewError::InvalidRoute),
+        LiveViewError::from(ViewError::invalid_route()),
         LiveViewError::from(BifCallError::Cancelled),
         LiveViewError::from(ImportError::VmStopped),
     ] {
@@ -304,7 +321,8 @@ fn error_types_have_human_readable_display_and_error_impls() {
         assert!(err.source().is_some());
     }
 
-    let visitor_err: ListVisitError<ViewError> = ListVisitError::Visitor(ViewError::InvalidField);
+    let visitor_err: ListVisitError<ViewError> =
+        ListVisitError::Visitor(ViewError::invalid_field());
     assert!(visitor_err.to_string().contains("missing or ill-typed"));
     assert!(visitor_err.source().is_some());
     assert!(ListVisitError::<ViewError>::Limit.source().is_none());
@@ -324,24 +342,27 @@ fn error_types_have_human_readable_display_and_error_impls() {
 fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
     // Verify non-finite f64 rejection in Field::write and RenderField::render.
     let budget = ProjectionBudget::default();
-    assert_eq!(f64::NAN.write(&budget), Err(ViewError::InvalidField));
-    assert_eq!(f64::INFINITY.write(&budget), Err(ViewError::InvalidField));
+    assert_eq!(f64::NAN.write(&budget), Err(ViewError::invalid_field()));
+    assert_eq!(
+        f64::INFINITY.write(&budget),
+        Err(ViewError::invalid_field())
+    );
     assert_eq!(
         <f64 as RenderField>::render(&f64::NEG_INFINITY, &budget).unwrap_err(),
-        ViewError::InvalidField
+        ViewError::invalid_field()
     );
     assert_eq!(
         <f64 as AttributeNumber>::attribute_number(&f64::NAN),
-        Err(ViewError::InvalidField)
+        Err(ViewError::invalid_field())
     );
     assert_eq!(
         dreamvm_liveview::__private::attribute_text(&f64::NAN, "data-ratio", &budget).unwrap_err(),
-        ViewError::InvalidField
+        ViewError::invalid_field()
     );
     assert_eq!(
         dreamvm_liveview::__private::attribute_text(&f64::INFINITY, "data-ratio", &budget)
             .unwrap_err(),
-        ViewError::InvalidField
+        ViewError::invalid_field()
     );
 
     // Verify bounded Vec<u32> respects Limits::rows.
@@ -352,7 +373,7 @@ fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
     assert!(vec![1_u32, 2].write(&small_budget).is_ok());
     assert_eq!(
         vec![1_u32, 2, 3].write(&small_budget),
-        Err(ViewError::LimitExceeded)
+        Err(ViewError::limit("rows", 2))
     );
 
     // Verify ViewReady::reply enforces budget eagerly before collecting an infinite iterator.
@@ -363,12 +384,12 @@ fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
     });
     assert_eq!(
         ViewReady::new(()).reply(endless).unwrap_err(),
-        ViewError::LimitExceeded
+        ViewError::limit("nodes", Limits::default().nodes)
     );
     assert!(visited < Limits::default().nodes);
 
     // Verify full VM roundtrip of all new primitives, Vec<T>, #[derive(Field)], and SSR fast path.
-    let vm = Vm::start_blocking(VmConfig::new()).unwrap();
+    let vm = Vm::start_blocking(VmConfig::new().with_extension(Arc::new(0.75_f64))).unwrap();
     let (tag, _reply, mounted, _pushes, _nav, _, _, _) = liveview_bif::mount_blocking(
         vm.node(),
         "primitive_front_door_view".into(),
@@ -402,7 +423,7 @@ fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
         "{html}"
     );
 
-    // Verify handle_event with ViewReady::reply + push_event using Into<Value>.
+    // Verify context and builder record effects survive dispatch.
     let (tag, reply, after_ack, pushes, _nav, _, _, _) = liveview_bif::handle_event_blocking(
         vm.node(),
         "primitive_front_door_view".into(),
@@ -415,7 +436,12 @@ fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
     assert_eq!(tag, atom("ready"));
     let reply_pairs: Vec<(String, usize)> = reply.decode().unwrap();
     assert_eq!(reply_pairs, vec![("count".to_owned(), 3)]);
-    assert_eq!(pushes.len(), 1);
+    let [push] = &pushes[..] else {
+        panic!("expected one client push")
+    };
+    let (name, payload) = push.decode::<(String, Vec<(String, f64)>)>().unwrap();
+    assert_eq!(name, "acked");
+    assert_eq!(payload, [("ratio".into(), 0.75)]);
 
     // Verify #[derive(Field)] enum with #[field(rename = "sample_batch")] works as LiveView::Info.
     let batch_msg = OwnedTerm::encode(&(

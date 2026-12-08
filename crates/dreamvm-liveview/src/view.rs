@@ -4,11 +4,12 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    Assigns, Dynamic, Field, InternalRoute, LiveEvent, MapValueRef, Payload, ProjectionBudget,
-    StreamKey, StreamRow, Template, Value, ViewError,
+    Assigns, Dynamic, Field, InternalRoute, Limits, LiveEvent, MapValueRef, Payload,
+    ProjectionBudget, StreamKey, StreamRow, Template, Value, ViewError,
 };
 use dreamvm::__private::imports::{
     AsyncProcessImportHost, BeamModuleImportDeclaration, DetachedTermSlab, ImportArgBuilder,
@@ -136,21 +137,138 @@ pub(crate) enum Navigation {
     Navigate(InternalRoute, bool),
 }
 
-fn collect_pairs(
-    payload: impl IntoIterator<Item = (impl AsRef<str>, impl Into<Value>)>,
+/// A payload value that can borrow string data until it passes admission.
+#[doc(hidden)]
+pub enum PayloadValue<'a> {
+    /// An already owned value.
+    Owned(Value),
+    /// UTF-8 data to copy only after admission.
+    Text(&'a str),
+}
+
+impl From<Value> for PayloadValue<'_> {
+    fn from(value: Value) -> Self {
+        Self::Owned(value)
+    }
+}
+
+impl<'a> From<&'a str> for PayloadValue<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl<'a> From<&'a String> for PayloadValue<'a> {
+    fn from(value: &'a String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl<'a, T: Into<Self>> From<Option<T>> for PayloadValue<'a> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Owned(Value::Nil), Into::into)
+    }
+}
+
+macro_rules! owned_payload_values {
+    ($($ty:ty),* $(,)?) => {
+        $(impl From<$ty> for PayloadValue<'_> {
+            fn from(value: $ty) -> Self {
+                Self::Owned(Value::from(value))
+            }
+        })*
+    };
+}
+
+owned_payload_values!(
+    String, bool, f64, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize
+);
+
+/// A heterogeneous payload produced by [`crate::payload!`].
+#[doc(hidden)]
+pub struct PayloadEntries<'a, K, const N: usize>(pub [(K, PayloadValue<'a>); N]);
+
+/// Conversion used by client event and reply builders.
+#[doc(hidden)]
+pub trait IntoEventPayload<Kind> {
+    /// Admit and collect entries into the outgoing payload.
+    ///
+    /// # Errors
+    /// Returns an admission or allocation error.
+    fn collect(self, budget: &ProjectionBudget) -> Result<Vec<(String, Value)>, ViewError>;
+}
+
+impl<I, K, V> IntoEventPayload<()> for I
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: Into<Value>,
+{
+    fn collect(self, budget: &ProjectionBudget) -> Result<Vec<(String, Value)>, ViewError> {
+        collect_pairs(self, budget, |value, budget| {
+            let value = value.into();
+            crate::dispatch::admit_value(&value, budget)?;
+            Ok(value)
+        })
+    }
+}
+
+/// Marker selecting the borrowed payload conversion.
+#[doc(hidden)]
+pub struct BorrowedPayload;
+
+impl<K: AsRef<str>, const N: usize> IntoEventPayload<BorrowedPayload> for PayloadEntries<'_, K, N> {
+    fn collect(self, budget: &ProjectionBudget) -> Result<Vec<(String, Value)>, ViewError> {
+        collect_pairs(self.0, budget, |value, budget| match value {
+            PayloadValue::Owned(value) => {
+                crate::dispatch::admit_value(&value, budget)?;
+                Ok(value)
+            }
+            PayloadValue::Text(text) => {
+                budget.nodes(1)?;
+                crate::dispatch::admit_text(text, budget)?;
+                Ok(Value::Text(text.to_owned()))
+            }
+        })
+    }
+}
+
+fn collect_pairs<K: AsRef<str>, V>(
+    payload: impl IntoIterator<Item = (K, V)>,
     budget: &ProjectionBudget,
+    mut admit: impl FnMut(V, &ProjectionBudget) -> Result<Value, ViewError>,
 ) -> Result<Vec<(String, Value)>, ViewError> {
     budget.nested(|| {
         let mut pairs = Vec::new();
         for (key, value) in payload {
             let key = key.as_ref();
-            let value = value.into();
             budget.nodes(3)?;
             crate::dispatch::admit_text(key, budget)?;
-            crate::dispatch::admit_value(&value, budget)?;
+            let value = admit(value, budget)?;
             pairs
                 .try_reserve(1)
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
+            pairs.push((key.to_owned(), value));
+        }
+        Ok(pairs)
+    })
+}
+
+fn collect_record(
+    record: &impl Field,
+    budget: &ProjectionBudget,
+) -> Result<Vec<(String, Value)>, ViewError> {
+    let Value::Record(fields) = record.write(budget)? else {
+        return Err(ViewError::invalid_field());
+    };
+    budget.nested(|| {
+        let mut pairs = Vec::new();
+        for (key, value) in fields {
+            budget.nodes(3)?;
+            crate::dispatch::admit_text(key, budget)?;
+            pairs
+                .try_reserve(1)
+                .map_err(|_| ViewError::allocation_refused())?;
             pairs.push((key.to_owned(), value));
         }
         Ok(pairs)
@@ -158,29 +276,57 @@ fn collect_pairs(
 }
 
 impl ViewEffects {
+    /// Start an effect queue with the supplied limits, bounded by the host ceilings.
+    #[must_use]
+    pub fn with_limits(limits: Limits) -> Self {
+        Self {
+            budget: ProjectionBudget::new(limits.under_host_ceiling()),
+            ..Self::default()
+        }
+    }
+
     /// Queue an event with admission before allocating its collected payload.
     ///
     /// A later duplicate payload key overwrites an earlier one when the
     /// companion adapter builds the client map.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before collecting excess payload data.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before collecting excess payload data.
     ///
     /// Admission charges already applied to this value's staging budget remain
     /// applied when an error is returned and no message is queued, so later
     /// operations on the same `ViewEffects` share the reduced remaining budget.
-    pub fn push_event(
+    pub fn push_event<K>(
         &mut self,
         name: impl AsRef<str>,
-        payload: impl IntoIterator<Item = (impl AsRef<str>, impl Into<Value>)>,
+        payload: impl IntoEventPayload<K>,
     ) -> Result<(), ViewError> {
-        let name = name.as_ref();
+        self.queue_push(name.as_ref(), |budget| payload.collect(budget))
+    }
+
+    /// Queue a client event whose payload is a named `Field` record.
+    ///
+    /// # Errors
+    /// Returns an admission error or a field error when the payload is not a record.
+    pub fn push_event_record(
+        &mut self,
+        name: impl AsRef<str>,
+        record: &impl Field,
+    ) -> Result<(), ViewError> {
+        self.queue_push(name.as_ref(), |budget| collect_record(record, budget))
+    }
+
+    fn queue_push(
+        &mut self,
+        name: &str,
+        collect: impl FnOnce(&ProjectionBudget) -> Result<Vec<(String, Value)>, ViewError>,
+    ) -> Result<(), ViewError> {
         self.budget.nodes(2)?;
         crate::dispatch::admit_text(name, &self.budget)?;
-        let pairs = collect_pairs(payload, &self.budget)?;
+        let pairs = collect(&self.budget)?;
         self.pushes
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.pushes.push((name.to_owned(), pairs));
         Ok(())
     }
@@ -189,7 +335,7 @@ impl ViewEffects {
     /// before any navigation so it survives `push_navigate`.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn put_flash(
         &mut self,
         kind: impl AsRef<str>,
@@ -201,7 +347,7 @@ impl ViewEffects {
         crate::dispatch::admit_text(message, &self.budget)?;
         self.flash_ops
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.flash_ops
             .push(FlashOp::Put(kind.to_owned(), message.to_owned()));
         Ok(())
@@ -222,7 +368,7 @@ impl ViewEffects {
         self.flash_ops.clear();
         self.flash_ops
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.flash_ops.push(FlashOp::ClearAll);
         Ok(())
     }
@@ -230,14 +376,14 @@ impl ViewEffects {
     /// Clear a single flash key.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn clear_flash_key(&mut self, kind: impl AsRef<str>) -> Result<(), ViewError> {
         let kind = kind.as_ref();
         self.budget.nodes(crate::dispatch::FLASH_CLEAR_KEY_NODES)?;
         crate::dispatch::admit_text(kind, &self.budget)?;
         self.flash_ops
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.flash_ops.push(FlashOp::ClearKey(kind.to_owned()));
         Ok(())
     }
@@ -245,7 +391,7 @@ impl ViewEffects {
     /// Select one local live patch; a second navigation is refused.
     ///
     /// # Errors
-    /// Returns [`ViewError::MultipleNavigation`] if this result already selected navigation.
+    /// Returns [`crate::ViewErrorKind::MultipleNavigation`] if this result already selected navigation.
     pub fn push_patch(&mut self, to: InternalRoute, replace: bool) -> Result<(), ViewError> {
         self.navigate(Navigation::Patch(to, replace))
     }
@@ -253,14 +399,14 @@ impl ViewEffects {
     /// Select one live navigation; a second navigation is refused.
     ///
     /// # Errors
-    /// Returns [`ViewError::MultipleNavigation`] if this result already selected navigation.
+    /// Returns [`crate::ViewErrorKind::MultipleNavigation`] if this result already selected navigation.
     pub fn push_navigate(&mut self, to: InternalRoute, replace: bool) -> Result<(), ViewError> {
         self.navigate(Navigation::Navigate(to, replace))
     }
 
     fn navigate(&mut self, navigation: Navigation) -> Result<(), ViewError> {
         if self.navigation.is_some() {
-            return Err(ViewError::MultipleNavigation);
+            return Err(ViewError::multiple_navigation());
         }
         self.navigation = Some(navigation);
         Ok(())
@@ -269,9 +415,9 @@ impl ViewEffects {
     /// Queue rows for the [`LiveStream`](crate::LiveStream) field identified by `key`.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for an empty name, `insert.at < -1`,
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for an empty name, `insert.at < -1`,
     /// a typed size/work limit, a row render error, or
-    /// [`ViewError::AllocationRefused`].
+    /// [`crate::ViewErrorKind::AllocationRefused`].
     pub fn stream<R: StreamRow>(
         &mut self,
         key: StreamKey<R>,
@@ -307,7 +453,7 @@ impl ViewEffects {
         insert: StreamInsert,
     ) -> Result<(), ViewError> {
         if insert.at < -1 {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         let b = &self.budget;
         b.nodes(crate::dispatch::STREAM_INSERT_NODES + insert_option_nodes(insert, false))?;
@@ -319,7 +465,7 @@ impl ViewEffects {
         let row = b.nested(|| crate::render::prepare_dynamics(template, &row, b, false))?;
         self.streams
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.streams.push(StreamOp::Insert {
             name,
             fingerprint: template.fingerprint,
@@ -334,8 +480,8 @@ impl ViewEffects {
     /// client.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for an invalid name, a typed
-    /// size/work limit, or [`ViewError::AllocationRefused`].
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for an invalid name, a typed
+    /// size/work limit, or [`crate::ViewErrorKind::AllocationRefused`].
     pub fn stream_clear<R: StreamRow>(&mut self, key: StreamKey<R>) -> Result<(), ViewError> {
         self.queue_stream(
             key.name(),
@@ -348,8 +494,8 @@ impl ViewEffects {
     /// Remove the row with `dom_id` from stream `key` on the client.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for an invalid name or empty
-    /// `dom_id`, a typed size/work limit, or [`ViewError::AllocationRefused`].
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for an invalid name or empty
+    /// `dom_id`, a typed size/work limit, or [`crate::ViewErrorKind::AllocationRefused`].
     pub fn stream_delete_by_dom_id<R: StreamRow>(
         &mut self,
         key: StreamKey<R>,
@@ -362,7 +508,7 @@ impl ViewEffects {
         let dom_id = copy_dom_id(dom_id.as_ref(), b)?;
         self.streams
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.streams.push(StreamOp::Delete { name, dom_id });
         Ok(())
     }
@@ -375,7 +521,7 @@ impl ViewEffects {
         reset: bool,
     ) -> Result<(), ViewError> {
         if insert.at < -1 {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         let b = &self.budget;
         b.nodes(crate::dispatch::STREAM_NODES + insert_option_nodes(insert, reset))?;
@@ -385,20 +531,20 @@ impl ViewEffects {
         let mut prepared = Vec::new();
         for (dom_id, row) in rows {
             if prepared.len() == b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit("rows", b.row_limit()));
             }
             b.nodes(crate::dispatch::STREAM_ROW_NODES)?;
             let dom_id = copy_dom_id(dom_id.as_ref(), b)?;
             let row = crate::render::prepare_dynamics(template, &row, b, false)?;
             prepared
                 .try_reserve(1)
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             prepared.push((dom_id, row));
         }
         let rows = prepared;
         self.streams
             .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         self.streams.push(StreamOp::Stream {
             name,
             fingerprint: template.fingerprint,
@@ -429,7 +575,7 @@ pub(crate) fn admit_stream_name(name: &str, b: &ProjectionBudget) -> Result<(), 
         || name.chars().count() > 255
         || name.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     b.bytes(name.len())
 }
@@ -439,12 +585,12 @@ fn copy_dom_id(dom_id: &str, b: &ProjectionBudget) -> Result<String, ViewError> 
         || dom_id.len() > MAX_STREAM_DOM_ID_BYTES
         || dom_id.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     crate::dispatch::admit_text(dom_id, b)?;
     let mut copy = String::new();
     copy.try_reserve(dom_id.len())
-        .map_err(|_| ViewError::AllocationRefused)?;
+        .map_err(|_| ViewError::allocation_refused())?;
     copy.push_str(dom_id);
     Ok(copy)
 }
@@ -463,10 +609,15 @@ pub struct ViewReady<A> {
 impl<A> ViewReady<A> {
     /// Ready with no acknowledgement or outgoing effects.
     pub fn new(assigns: A) -> Self {
+        Self::with_limits(assigns, Limits::default())
+    }
+
+    /// Start a result with an explicit effect staging budget.
+    pub fn with_limits(assigns: A, limits: Limits) -> Self {
         Self {
             assigns,
             event_reply: EventOutcome::NoReply,
-            effects: ViewEffects::default(),
+            effects: ViewEffects::with_limits(limits),
         }
     }
 
@@ -476,13 +627,10 @@ impl<A> ViewReady<A> {
     /// earlier one.
     ///
     /// # Errors
-    /// Returns a typed size/work limit, [`ViewError::InvalidField`], or [`ViewError::AllocationRefused`]
+    /// Returns a typed size/work limit, [`crate::ViewErrorKind::InvalidField`], or [`crate::ViewErrorKind::AllocationRefused`]
     /// before collecting excess payload data.
-    pub fn reply(
-        mut self,
-        payload: impl IntoIterator<Item = (impl AsRef<str>, impl Into<Value>)>,
-    ) -> Result<Self, ViewError> {
-        let pairs = collect_pairs(payload, &self.effects.budget)?;
+    pub fn reply<K>(mut self, payload: impl IntoEventPayload<K>) -> Result<Self, ViewError> {
+        let pairs = payload.collect(&self.effects.budget)?;
         self.event_reply = EventOutcome::Reply(pairs);
         Ok(self)
     }
@@ -490,21 +638,43 @@ impl<A> ViewReady<A> {
     /// Queue an outgoing event; limits fail before collecting an oversized iterator.
     ///
     /// # Errors
-    /// Returns a typed size/work limit, [`ViewError::InvalidField`], or [`ViewError::AllocationRefused`]
+    /// Returns a typed size/work limit, [`crate::ViewErrorKind::InvalidField`], or [`crate::ViewErrorKind::AllocationRefused`]
     /// before collecting excess payload data.
-    pub fn push_event(
+    pub fn push_event<K>(
         mut self,
         name: impl AsRef<str>,
-        payload: impl IntoIterator<Item = (impl AsRef<str>, impl Into<Value>)>,
+        payload: impl IntoEventPayload<K>,
     ) -> Result<Self, ViewError> {
         self.effects.push_event(name, payload)?;
+        Ok(self)
+    }
+
+    /// Set the event acknowledgement from a named `Field` record.
+    ///
+    /// # Errors
+    /// Returns an admission error or a field error when the payload is not a record.
+    pub fn reply_record(mut self, record: &impl Field) -> Result<Self, ViewError> {
+        self.event_reply = EventOutcome::Reply(collect_record(record, &self.effects.budget)?);
+        Ok(self)
+    }
+
+    /// Queue a client event from a named `Field` record.
+    ///
+    /// # Errors
+    /// Returns an admission error or a field error when the payload is not a record.
+    pub fn push_event_record(
+        mut self,
+        name: impl AsRef<str>,
+        record: &impl Field,
+    ) -> Result<Self, ViewError> {
+        self.effects.push_event_record(name, record)?;
         Ok(self)
     }
 
     /// Queue a Phoenix flash message; see [`ViewEffects::put_flash`].
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn put_flash(
         mut self,
         kind: impl AsRef<str>,
@@ -526,7 +696,7 @@ impl<A> ViewReady<A> {
     /// Clear a single flash key; see [`ViewEffects::clear_flash_key`].
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn clear_flash_key(mut self, kind: impl AsRef<str>) -> Result<Self, ViewError> {
         self.effects.clear_flash_key(kind)?;
         Ok(self)
@@ -600,7 +770,7 @@ impl<A> ViewReady<A> {
     /// Select a live patch.
     ///
     /// # Errors
-    /// Returns [`ViewError::MultipleNavigation`] if this result already selected navigation.
+    /// Returns [`crate::ViewErrorKind::MultipleNavigation`] if this result already selected navigation.
     pub fn push_patch(mut self, to: InternalRoute, replace: bool) -> Result<Self, ViewError> {
         self.effects.push_patch(to, replace)?;
         Ok(self)
@@ -609,7 +779,7 @@ impl<A> ViewReady<A> {
     /// Select a live navigation.
     ///
     /// # Errors
-    /// Returns [`ViewError::MultipleNavigation`] if this result already selected navigation.
+    /// Returns [`crate::ViewErrorKind::MultipleNavigation`] if this result already selected navigation.
     pub fn push_navigate(mut self, to: InternalRoute, replace: bool) -> Result<Self, ViewError> {
         self.effects.push_navigate(to, replace)?;
         Ok(self)
@@ -703,7 +873,7 @@ pub type NoEvent = NoMessage;
 impl Field for NoMessage {
     fn read(value: MapValueRef<'_>, budget: &ProjectionBudget) -> Result<Self, ViewError> {
         crate::__private::enum_tag(&value, budget)?;
-        Err(ViewError::UnknownEvent)
+        Err(ViewError::unknown_event())
     }
 
     fn write(&self, _: &ProjectionBudget) -> Result<Value, ViewError> {
@@ -713,7 +883,7 @@ impl Field for NoMessage {
 
 impl LiveEvent for NoMessage {
     fn decode(_: &str, _: Payload<'_>, _: &ProjectionBudget) -> Result<Self, ViewError> {
-        Err(ViewError::UnknownEvent)
+        Err(ViewError::unknown_event())
     }
 }
 
@@ -796,15 +966,15 @@ impl MountCtx<'_> {
     /// [`Assigns`] struct.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] if the key exceeds 255 characters,
+    /// Returns [`crate::ViewErrorKind::InvalidField`] if the key exceeds 255 characters,
     /// the assigns map is unavailable, or the field cannot be decoded.
     pub fn host_assign<T: Field>(&self, key: &str) -> Result<T, ViewError> {
         if key.chars().count() > 255 {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
-        let assigns = self.host_assigns.ok_or(ViewError::InvalidField)?;
+        let assigns = self.host_assigns.ok_or_else(ViewError::invalid_field)?;
         self.budget.nodes(1)?;
-        let key_atom = Atom::try_from(key).map_err(|_| ViewError::InvalidField)?;
+        let key_atom = Atom::try_from(key).map_err(|_| ViewError::invalid_field())?;
         assigns
             .with_atom_map_value_budgeted(&key_atom, &self.budget.lookups, |v| {
                 T::read(v, self.budget)
@@ -823,15 +993,15 @@ impl MountCtx<'_> {
     /// `Present(Some(val))`.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] if the key exceeds 255 characters,
+    /// Returns [`crate::ViewErrorKind::InvalidField`] if the key exceeds 255 characters,
     /// the assigns map is unavailable, or the field cannot be decoded.
     pub fn try_host_assign<T: Field>(&self, key: &str) -> Result<HostAssign<T>, ViewError> {
         if key.chars().count() > 255 {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
-        let assigns = self.host_assigns.ok_or(ViewError::InvalidField)?;
+        let assigns = self.host_assigns.ok_or_else(ViewError::invalid_field)?;
         self.budget.nodes(1)?;
-        let key_atom = Atom::try_from(key).map_err(|_| ViewError::InvalidField)?;
+        let key_atom = Atom::try_from(key).map_err(|_| ViewError::invalid_field())?;
         assigns
             .with_atom_map_value_budgeted(&key_atom, &self.budget.lookups, |v| {
                 if v.as_atom()?.is_some_and(|a| a.as_str() == "nil") {
@@ -846,7 +1016,7 @@ impl MountCtx<'_> {
     /// Queue a Phoenix flash message, applied before navigation.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn put_flash(
         &self,
         kind: impl AsRef<str>,
@@ -858,7 +1028,7 @@ impl MountCtx<'_> {
         crate::dispatch::admit_text(message, self.budget)?;
         let mut ops = self.flash_ops.borrow_mut();
         ops.try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         ops.push(FlashOp::Put(kind.to_owned(), message.to_owned()));
         Ok(())
     }
@@ -879,7 +1049,7 @@ impl MountCtx<'_> {
         self.discarded_flash_cost.set(cost);
         ops.clear();
         ops.try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         ops.push(FlashOp::ClearAll);
         Ok(())
     }
@@ -887,14 +1057,14 @@ impl MountCtx<'_> {
     /// Clear a single flash key.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn clear_flash_key(&self, kind: impl AsRef<str>) -> Result<(), ViewError> {
         let kind = kind.as_ref();
         self.budget.nodes(crate::dispatch::FLASH_CLEAR_KEY_NODES)?;
         crate::dispatch::admit_text(kind, self.budget)?;
         let mut ops = self.flash_ops.borrow_mut();
         ops.try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         ops.push(FlashOp::ClearKey(kind.to_owned()));
         Ok(())
     }
@@ -907,9 +1077,14 @@ impl MountCtx<'_> {
         self.discarded_flash_cost.get()
     }
 
-    /// Finish the callback with no outgoing effects.
+    /// Start a result using this view's effect staging limits.
+    pub fn view_ready<A>(&self, assigns: A) -> ViewReady<A> {
+        ViewReady::with_limits(assigns, self.budget.limits)
+    }
+
+    /// Finish the callback with its queued flash effects.
     pub fn ready<A>(&self, assigns: A) -> ViewStep<A> {
-        let mut result = ViewReady::new(assigns);
+        let mut result = self.view_ready(assigns);
         result.effects.flash_ops = self.take_flash_ops();
         result.effects.discarded_flash_cost = self.discarded_flash_cost.take();
         result.into()
@@ -942,8 +1117,8 @@ impl MountCtx<'_> {
     {
         let mut pending_flash = self.take_flash_ops();
         ViewStep(Step::Async(Box::new(move |ctx| {
-            pending_flash.append(&mut ctx.flash_ops);
-            ctx.flash_ops = pending_flash;
+            pending_flash.append(&mut ctx.effects.flash_ops);
+            ctx.effects.flash_ops = pending_flash;
             step(ctx)
         })))
     }
@@ -961,9 +1136,8 @@ pub struct ViewCtx<'inv> {
     bif: BifAsyncCtx<'inv>,
     connected: bool,
     live_action: Option<String>,
-    pub(crate) flash_ops: Vec<FlashOp>,
-    pub(crate) discarded_flash_cost: (usize, usize),
-    budget: ProjectionBudget,
+    pub(crate) effects: ViewEffects,
+    pub(crate) event_reply: EventOutcome,
 }
 
 impl<'inv> ViewCtx<'inv> {
@@ -971,14 +1145,14 @@ impl<'inv> ViewCtx<'inv> {
         bif: BifAsyncCtx<'inv>,
         connected: bool,
         live_action: Option<String>,
+        limits: Limits,
     ) -> Self {
         Self {
             bif,
             connected,
             live_action,
-            flash_ops: Vec::new(),
-            discarded_flash_cost: (0, 0),
-            budget: ProjectionBudget::default(),
+            effects: ViewEffects::with_limits(limits),
+            event_reply: EventOutcome::NoReply,
         }
     }
 
@@ -1005,62 +1179,76 @@ impl<'inv> ViewCtx<'inv> {
     /// Fresh ledger for values this callback builds.
     #[must_use]
     pub const fn budget(&self) -> &ProjectionBudget {
-        &self.budget
+        &self.effects.budget
     }
 
-    /// Queue a Phoenix flash message, applied before navigation.
+    /// Queue a Phoenix flash message. See [`ViewEffects::put_flash`].
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
+    /// Returns an admission or allocation error.
     pub fn put_flash(
         &mut self,
         kind: impl AsRef<str>,
         message: impl AsRef<str>,
     ) -> Result<(), ViewError> {
-        let (kind, message) = (kind.as_ref(), message.as_ref());
-        self.budget.nodes(crate::dispatch::FLASH_PUT_NODES)?;
-        crate::dispatch::admit_text(kind, &self.budget)?;
-        crate::dispatch::admit_text(message, &self.budget)?;
-        self.flash_ops
-            .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
-        self.flash_ops
-            .push(FlashOp::Put(kind.to_owned(), message.to_owned()));
-        Ok(())
+        self.effects.put_flash(kind, message)
     }
 
-    /// Clear all flash entries, replacing prior queued ops in this turn.
+    /// Clear all flash entries. See [`ViewEffects::clear_flash`].
     ///
     /// # Errors
-    /// Returns a typed size/work limit if the budget is exhausted.
+    /// Returns an admission or allocation error.
     pub fn clear_flash(&mut self) -> Result<(), ViewError> {
-        self.budget.nodes(crate::dispatch::FLASH_CLEAR_NODES)?;
-        for op in &self.flash_ops {
-            let (n, b) = crate::dispatch::flash_op_cost(op);
-            self.discarded_flash_cost.0 += n;
-            self.discarded_flash_cost.1 += b;
-        }
-        self.flash_ops.clear();
-        self.flash_ops
-            .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
-        self.flash_ops.push(FlashOp::ClearAll);
+        self.effects.clear_flash()
+    }
+
+    /// Clear a single flash key. See [`ViewEffects::clear_flash_key`].
+    ///
+    /// # Errors
+    /// Returns an admission or allocation error.
+    pub fn clear_flash_key(&mut self, kind: impl AsRef<str>) -> Result<(), ViewError> {
+        self.effects.clear_flash_key(kind)
+    }
+
+    /// Stage an event acknowledgement. A reply on the returned `ViewReady` takes precedence.
+    ///
+    /// # Errors
+    /// Returns an admission error or a field error when the payload is not a record.
+    pub fn reply_record(&mut self, record: &impl Field) -> Result<(), ViewError> {
+        self.event_reply = EventOutcome::Reply(collect_record(record, &self.effects.budget)?);
         Ok(())
     }
 
-    /// Clear a single flash key.
+    /// Stage a client event before those on the returned `ViewReady`.
     ///
     /// # Errors
-    /// Returns a typed size/work limit or [`ViewError::AllocationRefused`] before queueing.
-    pub fn clear_flash_key(&mut self, kind: impl AsRef<str>) -> Result<(), ViewError> {
-        let kind = kind.as_ref();
-        self.budget.nodes(crate::dispatch::FLASH_CLEAR_KEY_NODES)?;
-        crate::dispatch::admit_text(kind, &self.budget)?;
-        self.flash_ops
-            .try_reserve(1)
-            .map_err(|_| ViewError::AllocationRefused)?;
-        self.flash_ops.push(FlashOp::ClearKey(kind.to_owned()));
-        Ok(())
+    /// Returns an admission error or a field error when the payload is not a record.
+    pub fn push_event_record(
+        &mut self,
+        name: impl AsRef<str>,
+        record: &impl Field,
+    ) -> Result<(), ViewError> {
+        self.effects.push_event_record(name, record)
+    }
+
+    /// Look up an extension registered on this VM.
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.bif.extension()
+    }
+
+    /// Look up a VM extension with a diagnostic for dev-reload restrictions.
+    ///
+    /// # Errors
+    /// Returns an extension error when extensions are unavailable in this callback.
+    pub fn try_extension<T: Send + Sync + 'static>(
+        &self,
+    ) -> Result<Option<Arc<T>>, dreamvm::embed::ExtensionError> {
+        self.bif.try_extension()
+    }
+
+    /// Start a result using this view's effect staging limits.
+    pub fn ready<A>(&self, assigns: A) -> ViewReady<A> {
+        ViewReady::with_limits(assigns, self.effects.budget.limits)
     }
 
     /// Resource owner tied to the Phoenix process's lifetime.
@@ -1276,6 +1464,20 @@ pub trait LiveView: Send + Sync + Sized + 'static {
     /// Compiled checked template.
     fn template() -> &'static Template<Self::Assigns>;
 
+    /// Check this view's template against its client event type.
+    ///
+    /// # Panics
+    /// Panics if a static event binding has no corresponding event variant.
+    fn assert_events_valid() {
+        Self::template().assert_events_valid::<Self::Event>();
+    }
+
+    /// Set per-phase input, output, render, and effect limits for this view.
+    /// Each limit is capped at the corresponding host default.
+    fn limits() -> Limits {
+        Limits::default()
+    }
+
     /// Build initial socket assigns. Phoenix runs this twice: for the HTTP
     /// render and again when the socket connects. Subscribe only when
     /// [`MountCtx::connected`] is true.
@@ -1308,8 +1510,8 @@ pub trait LiveView: Send + Sync + Sized + 'static {
         assigns: Self::Assigns,
         ctx: &'ctx mut ViewCtx<'inv>,
     ) -> impl Future<Output = Result<ViewReady<Self::Assigns>, LiveViewError>> + Send + 'ctx {
-        let _ = (info, ctx);
-        std::future::ready(Ok(ViewReady::new(assigns)))
+        let _ = info;
+        std::future::ready(Ok(ctx.ready(assigns)))
     }
 
     /// Handle Phoenix's initial route and live patches without rerunning mount.

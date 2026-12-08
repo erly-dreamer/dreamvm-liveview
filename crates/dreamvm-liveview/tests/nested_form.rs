@@ -73,7 +73,7 @@ impl LiveView for FormView {
             "depth-deny" => limits.depth = 1,
             "depth-allow" => limits.depth = 2,
             "binary-deny" => limits.binary_bytes = 0,
-            _ => return Err(ViewError::InvalidField),
+            _ => return Err(ViewError::invalid_field()),
         }
         let budget = ProjectionBudget::new(limits);
         let result = if mode.starts_with("depth") {
@@ -422,15 +422,17 @@ fn alias_lookups_and_nested_records_share_candidate_byte_node_and_depth_limits()
                 )
                 .unwrap(),
         );
-        assert_eq!(
-            state.label,
-            if mode.ends_with("allow") {
-                "admitted".to_owned()
-            } else {
-                ViewError::LimitExceeded.to_string()
-            },
-            "{mode}"
-        );
+        if mode.ends_with("allow") {
+            assert_eq!(state.label, "admitted", "{mode}");
+        } else {
+            assert!(
+                state
+                    .label
+                    .starts_with(&ViewError::limit_exceeded().to_string()),
+                "{mode}: {}",
+                state.label
+            );
+        }
     }
     assert_eq!(vm.stop_blocking(), ShutdownOutcome::Drained);
 }

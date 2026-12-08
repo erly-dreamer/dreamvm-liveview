@@ -63,20 +63,26 @@ fn bulk_stream_uses_exact_node_budget_at_staging_publication_and_encoding() {
         staged
             .stream(Page::ITEMS, rows(count), StreamInsert::default())
             .unwrap();
-        assert_eq!(staged.budget.nodes(1), Err(ViewError::LimitExceeded));
+        assert_eq!(
+            staged.budget.nodes(1),
+            Err(ViewError::limit("nodes", ceiling))
+        );
         let mut short = effects(ceiling - 1, 4);
         assert_eq!(
             short.stream(Page::ITEMS, rows(count), StreamInsert::default()),
-            Err(ViewError::LimitExceeded)
+            Err(ViewError::limit("nodes", ceiling - 1))
         );
         assert!(short.streams.is_empty());
 
         let publication = effects(ceiling, 4).budget;
         admit_stream_op(&staged.streams[0], &publication).unwrap();
-        assert_eq!(publication.nodes(1), Err(ViewError::LimitExceeded));
+        assert_eq!(
+            publication.nodes(1),
+            Err(ViewError::limit("nodes", ceiling))
+        );
         assert_eq!(
             admit_stream_op(&staged.streams[0], &effects(ceiling - 1, 4).budget),
-            Err(ViewError::LimitExceeded)
+            Err(ViewError::limit("nodes", ceiling - 1))
         );
 
         let action = ready(
@@ -88,6 +94,7 @@ fn bulk_stream_uses_exact_node_budget_at_staging_publication_and_encoding() {
             },
             false,
             (0, 0),
+            Limits::default(),
         )
         .unwrap();
         let atoms = AtomTable::with_bootstrap();
@@ -117,7 +124,7 @@ fn stream_rows_at_row_limit() {
         .unwrap();
     assert_eq!(
         effects.stream(Page::ITEMS, rows(5), StreamInsert::default()),
-        Err(ViewError::LimitExceeded)
+        Err(ViewError::limit("rows", 4))
     );
     let budget = ProjectionBudget::new(Limits {
         rows: 3,
@@ -125,6 +132,6 @@ fn stream_rows_at_row_limit() {
     });
     assert_eq!(
         admit_stream_op(&effects.streams[0], &budget),
-        Err(ViewError::LimitExceeded)
+        Err(ViewError::limit("rows", 3))
     );
 }

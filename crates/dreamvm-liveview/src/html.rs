@@ -35,7 +35,7 @@ fn escape_context(
 ) -> Result<String, ViewError> {
     b.nodes(1)?;
     if text.len() > b.limits.binary_bytes {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit("binary_bytes", b.limits.binary_bytes));
     }
     let escaped = text
         .chars()
@@ -48,17 +48,17 @@ fn escape_context(
                 _ => c.len_utf8(),
             })
         })
-        .ok_or(ViewError::LimitExceeded)?;
+        .ok_or_else(|| ViewError::limit("binary_bytes", b.limits.binary_bytes))?;
     let length = escaped
         .checked_add(name.map_or(0, |name| name.len() + 4))
-        .ok_or(ViewError::LimitExceeded)?;
+        .ok_or_else(|| ViewError::limit("binary_bytes", b.limits.binary_bytes))?;
     if length > b.limits.binary_bytes {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit("binary_bytes", b.limits.binary_bytes));
     }
     b.bytes(length)?;
     let mut out = String::new();
     out.try_reserve(length)
-        .map_err(|_| ViewError::AllocationRefused)?;
+        .map_err(|_| ViewError::allocation_refused())?;
     if let Some(name) = name {
         out.push(' ');
         out.push_str(name);
@@ -84,7 +84,7 @@ pub(crate) const MAX_ROUTE_BYTES: usize = 65_536;
 
 pub(crate) fn validate_route_str(source: &str) -> Result<(), ViewError> {
     if !source.starts_with('/') || source.starts_with("//") || source.len() > MAX_ROUTE_BYTES {
-        return Err(ViewError::InvalidRoute);
+        return Err(ViewError::invalid_route());
     }
     validate_encoded(source.as_bytes(), true)
 }
@@ -103,11 +103,11 @@ fn validate_encoded(bytes: &[u8], local_path: bool) -> Result<(), ViewError> {
         .iter()
         .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || *b == b'\\')
     {
-        return Err(ViewError::InvalidRoute);
+        return Err(ViewError::invalid_route());
     }
     for ch in std::str::from_utf8(bytes).unwrap_or("").chars() {
         if ch.is_whitespace() || ch.is_control() {
-            return Err(ViewError::InvalidRoute);
+            return Err(ViewError::invalid_route());
         }
     }
     let mut i = 0;
@@ -118,19 +118,19 @@ fn validate_encoded(bytes: &[u8], local_path: bool) -> Result<(), ViewError> {
         }
         if bytes[i] == b'%' {
             let Some(hex) = bytes.get(i + 1..i + 3) else {
-                return Err(ViewError::InvalidRoute);
+                return Err(ViewError::invalid_route());
             };
             let Some(value) = hex_digit(hex[0])
                 .zip(hex_digit(hex[1]))
                 .map(|(a, b)| a * 16 + b)
             else {
-                return Err(ViewError::InvalidRoute);
+                return Err(ViewError::invalid_route());
             };
             if value.is_ascii_control() || value == 0x7F {
-                return Err(ViewError::InvalidRoute);
+                return Err(ViewError::invalid_route());
             }
             if in_path && matches!(value, b'\\' | b'/') {
-                return Err(ViewError::InvalidRoute);
+                return Err(ViewError::invalid_route());
             }
             i += 2;
         }
@@ -141,7 +141,7 @@ fn validate_encoded(bytes: &[u8], local_path: bool) -> Result<(), ViewError> {
 
 pub(crate) fn validate_external_str(source: &str) -> Result<(), ViewError> {
     if source.len() > MAX_ROUTE_BYTES {
-        return Err(ViewError::InvalidRoute);
+        return Err(ViewError::invalid_route());
     }
     let scheme = |prefix: &str| {
         source
@@ -151,10 +151,10 @@ pub(crate) fn validate_external_str(source: &str) -> Result<(), ViewError> {
     };
     let rest = scheme("https://")
         .or_else(|| scheme("http://"))
-        .ok_or(ViewError::InvalidRoute)?;
+        .ok_or_else(ViewError::invalid_route)?;
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     if !valid_authority(authority) {
-        return Err(ViewError::InvalidRoute);
+        return Err(ViewError::invalid_route());
     }
     validate_encoded(source.as_bytes(), false)
 }
@@ -208,7 +208,7 @@ pub(crate) fn validate_href_str(source: &str) -> Result<(), ViewError> {
         validate_route_str(source)
     } else if source.starts_with('#') || source.starts_with('?') {
         if source.len() > MAX_ROUTE_BYTES {
-            return Err(ViewError::InvalidRoute);
+            return Err(ViewError::invalid_route());
         }
         validate_encoded(source.as_bytes(), false)
     } else {
@@ -227,7 +227,7 @@ impl InternalRoute {
     /// Validation preserves admitted bytes and never decodes the route.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] for external, ambiguous, malformed or oversized route syntax.
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] for external, ambiguous, malformed or oversized route syntax.
     pub fn parse<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
         validate_route_str(&cow)?;
@@ -237,28 +237,28 @@ impl InternalRoute {
     /// Build a local route by percent-encoding each path segment.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] if an encoded segment or complete destination violates the local-route policy.
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] if an encoded segment or complete destination violates the local-route policy.
     pub fn from_segments(
         segments: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Self, ViewError> {
         let mut text = String::new();
         for segment in segments {
             if text.len() >= MAX_ROUTE_BYTES {
-                return Err(ViewError::InvalidRoute);
+                return Err(ViewError::invalid_route());
             }
             text.push('/');
             for byte in segment.as_ref().bytes() {
                 if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
                     if text.len() >= MAX_ROUTE_BYTES {
-                        return Err(ViewError::InvalidRoute);
+                        return Err(ViewError::invalid_route());
                     }
                     text.push(char::from(byte));
                 } else {
                     if text.len() + 3 > MAX_ROUTE_BYTES {
-                        return Err(ViewError::InvalidRoute);
+                        return Err(ViewError::invalid_route());
                     }
                     use std::fmt::Write;
-                    write!(&mut text, "%{byte:02X}").map_err(|_| ViewError::InvalidRoute)?;
+                    write!(&mut text, "%{byte:02X}").map_err(|_| ViewError::invalid_route())?;
                 }
             }
         }
@@ -309,7 +309,7 @@ impl ExternalUrl {
     /// Validate an already encoded absolute HTTP(S) URL without decoding it.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] for another scheme, a missing or
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] for another scheme, a missing or
     /// ambiguous authority, malformed or oversized URL syntax.
     pub fn parse<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
@@ -369,7 +369,7 @@ impl Href {
     /// Parse any valid `href` form.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] for invalid URL syntax.
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] for invalid URL syntax.
     pub fn parse<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
         if cow.starts_with('/') {
@@ -385,12 +385,12 @@ impl Href {
     /// Validated fragment-only reference (`#anchor`).
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] if the text does not start with `#`
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] if the text does not start with `#`
     /// or contains prohibited characters.
     pub fn fragment<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
         if !cow.starts_with('#') {
-            return Err(ViewError::InvalidRoute);
+            return Err(ViewError::invalid_route());
         }
         validate_href_str(&cow)?;
         Ok(Self(HrefInner::FragmentOrQuery(cow.into_owned())))
@@ -399,12 +399,12 @@ impl Href {
     /// Validated query-only reference (`?key=value`).
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidRoute`] if the text does not start with `?`
+    /// Returns [`crate::ViewErrorKind::InvalidRoute`] if the text does not start with `?`
     /// or contains prohibited characters.
     pub fn query<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
         if !cow.starts_with('?') {
-            return Err(ViewError::InvalidRoute);
+            return Err(ViewError::invalid_route());
         }
         validate_href_str(&cow)?;
         Ok(Self(HrefInner::FragmentOrQuery(cow.into_owned())))
@@ -483,7 +483,7 @@ impl AttributeHref for ExternalUrl {
 /// Validated `href` attribute with HTML escaping.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] outside href, or size/allocation errors.
+/// Returns [`crate::ViewErrorKind::InvalidField`] outside href, or size/allocation errors.
 #[doc(hidden)]
 pub fn attribute_href<T: AttributeHref>(
     v: &T,
@@ -491,7 +491,7 @@ pub fn attribute_href<T: AttributeHref>(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if !name.eq_ignore_ascii_case("href") {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     attribute(v.href_text(), name, b)
 }
@@ -553,6 +553,42 @@ pub mod presence {
     pub struct TranslateKind;
     /// SVG path attribute kind marker.
     pub struct SvgPathKind;
+
+    /// Dynamic target attribute marker.
+    pub struct TargetKind;
+    /// Dynamic input type attribute marker.
+    pub struct InputTypeKind;
+    /// Same-document SVG reference attribute marker.
+    pub struct SvgFragmentKind;
+
+    macro_rules! closed_attribute {
+        ($ty:ty, $kind:ty, $($name:literal)|+) => {
+            impl sealed_present::SealedPresent<$kind> for $ty {}
+            impl sealed_present::SealedPresent<$kind> for Option<$ty> {}
+
+            impl Present<$kind> for $ty {
+                fn present(&self, name: &'static str, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
+                    if !matches!(name, $($name)|+) {
+                        return Err(ViewError::invalid_field());
+                    }
+                    attribute(self.as_str(), name, b)
+                }
+            }
+
+            impl Present<$kind> for Option<$ty> {
+                fn present(&self, name: &'static str, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
+                    match self {
+                        Some(value) => <$ty as Present<$kind>>::present(value, name, b),
+                        None => omitted(b),
+                    }
+                }
+            }
+        };
+    }
+
+    closed_attribute!(Target, TargetKind, "target");
+    closed_attribute!(InputType, InputTypeKind, "type");
+    closed_attribute!(SvgFragment, SvgFragmentKind, "href" | "xlink:href");
 
     fn omitted(b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
         b.nodes(1)?;
@@ -692,12 +728,12 @@ impl SvgNumber {
     /// Reject NaN and infinities before they enter a template.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for NaN or either infinity.
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for NaN or either infinity.
     pub fn new(value: f64) -> Result<Self, ViewError> {
         if value.is_finite() {
             Ok(Self(value))
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 
@@ -719,7 +755,7 @@ impl Field for SvgNumber {
         Self::new(
             String::read(v, b)?
                 .parse()
-                .map_err(|_| ViewError::InvalidField)?,
+                .map_err(|_| ViewError::invalid_field())?,
         )
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
@@ -766,16 +802,16 @@ impl ViewBox {
     /// by the Field and native codec families.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for missing, unparsable or extra numbers.
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for missing, unparsable or extra numbers.
     pub(crate) fn parse_str(text: &str) -> Result<Self, ViewError> {
         let mut parts = text.split_ascii_whitespace();
         let mut next = || {
             SvgNumber::new(
                 parts
                     .next()
-                    .ok_or(ViewError::InvalidField)?
+                    .ok_or_else(ViewError::invalid_field)?
                     .parse()
-                    .map_err(|_| ViewError::InvalidField)?,
+                    .map_err(|_| ViewError::invalid_field())?,
             )
         };
         let result = Self {
@@ -785,7 +821,7 @@ impl ViewBox {
             height: next()?,
         };
         if parts.next().is_some() {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         Ok(result)
     }
@@ -805,29 +841,29 @@ impl Translate {
     /// native codec families.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for a missing wrapper, unparsable or extra numbers.
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for a missing wrapper, unparsable or extra numbers.
     pub(crate) fn parse_str(text: &str) -> Result<Self, ViewError> {
         let inner = text
             .strip_prefix("translate(")
             .and_then(|s| s.strip_suffix(')'))
-            .ok_or(ViewError::InvalidField)?;
+            .ok_or_else(ViewError::invalid_field)?;
         let mut parts = inner.split_ascii_whitespace();
         let x = SvgNumber::new(
             parts
                 .next()
-                .ok_or(ViewError::InvalidField)?
+                .ok_or_else(ViewError::invalid_field)?
                 .parse()
-                .map_err(|_| ViewError::InvalidField)?,
+                .map_err(|_| ViewError::invalid_field())?,
         )?;
         let y = SvgNumber::new(
             parts
                 .next()
-                .ok_or(ViewError::InvalidField)?
+                .ok_or_else(ViewError::invalid_field)?
                 .parse()
-                .map_err(|_| ViewError::InvalidField)?,
+                .map_err(|_| ViewError::invalid_field())?,
         )?;
         if parts.next().is_some() {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         Ok(Self { x, y })
     }
@@ -911,11 +947,11 @@ impl SvgPath {
     /// Empty `""` is accepted (disables drawing per SVG 1.1 and SVG 2).
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for non-ASCII, malformed,
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for non-ASCII, malformed,
     /// or spec-violating path data.
     pub fn parse<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Self, ViewError> {
         let cow = text.into();
-        validate_svg_path(&cow).map_err(|_| ViewError::InvalidField)?;
+        validate_svg_path(&cow).map_err(|_| ViewError::invalid_field())?;
         Ok(Self(match cow {
             std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(cow.into_owned()),
             std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
@@ -978,15 +1014,15 @@ impl Field for SvgPath {
             .min(b.remaining_bytes());
         v.with_binary_bytes_bounded(max_bytes, |bytes| {
             b.bytes(bytes.len())?;
-            let text = std::str::from_utf8(bytes).map_err(|_| ViewError::InvalidField)?;
-            validate_svg_path(text).map_err(|_| ViewError::InvalidField)?;
+            let text = std::str::from_utf8(bytes).map_err(|_| ViewError::invalid_field())?;
+            validate_svg_path(text).map_err(|_| ViewError::invalid_field())?;
             let mut path = String::new();
             path.try_reserve(text.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             path.push_str(text);
             Ok(Self(std::borrow::Cow::Owned(path)))
         })?
-        .ok_or(ViewError::InvalidField)?
+        .ok_or_else(ViewError::invalid_field)?
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
         self.0.as_ref().to_owned().write(b)
@@ -1178,19 +1214,44 @@ fn attribute_name(name: &str) -> bool {
 }
 
 fn text_attribute_name(name: &str) -> bool {
-    attribute_name(name)
-        && (name.eq_ignore_ascii_case("id")
-            || name.eq_ignore_ascii_case("class")
-            || name.eq_ignore_ascii_case("title")
-            || name.eq_ignore_ascii_case("name")
-            || name.eq_ignore_ascii_case("value")
-            || name.eq_ignore_ascii_case("datetime")
-            || name.get(..5).is_some_and(|p| {
-                p.eq_ignore_ascii_case("aria-") || p.eq_ignore_ascii_case("data-")
-            })
-            || name
-                .get(..10)
-                .is_some_and(|p| p.eq_ignore_ascii_case("phx-value-")))
+    if !attribute_name(name) {
+        return false;
+    }
+    const TEXT: &[&str] = &[
+        "id",
+        "class",
+        "title",
+        "name",
+        "value",
+        "datetime",
+        "placeholder",
+        "alt",
+        "for",
+        "role",
+        "tabindex",
+        "min",
+        "max",
+        "step",
+        "pattern",
+        "autocomplete",
+        "inputmode",
+        "rows",
+        "cols",
+        "colspan",
+        "rowspan",
+        "rel",
+        "lang",
+        "dir",
+        "phx-debounce",
+        "phx-throttle",
+        "phx-target",
+        "phx-update",
+    ];
+    TEXT.iter().any(|text| name.eq_ignore_ascii_case(text))
+        || ["aria-", "data-", "phx-value-"].iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
 }
 
 fn attribute(value: &str, name: &'static str, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
@@ -1198,6 +1259,10 @@ fn attribute(value: &str, name: &'static str, b: &ProjectionBudget) -> Result<Dy
 }
 
 /// Scalar quoted-attribute vocabulary. Custom closed enums may lend static text.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as an escaped HTML attribute",
+    label = "use a scalar, `ClassList`, or implement `AttributeText`"
+)]
 pub trait AttributeText: Field {
     /// Borrow textual data where possible; scalar formatting is bounded.
     fn attribute_text(&self) -> std::borrow::Cow<'_, str>;
@@ -1205,10 +1270,216 @@ pub trait AttributeText: Field {
     /// Validate that `self` is representable as a quoted HTML attribute before formatting.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] when a scalar value (such as non-finite `f64`)
+    /// Returns [`crate::ViewErrorKind::InvalidField`] when a scalar value (such as non-finite `f64`)
     /// is outside the permitted HTML attribute domain.
     fn validate_attribute_text(&self) -> Result<(), ViewError> {
         Ok(())
+    }
+}
+
+/// Bounded, whitespace-separated HTML class tokens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassList(String);
+
+impl ClassList {
+    /// Collect class tokens in order. Each token must be nonempty and contain
+    /// no whitespace or control characters.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid token or an exceeded size limit.
+    pub fn new(classes: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Self, ViewError> {
+        let cap = crate::Limits::default().binary_bytes;
+        let mut list = String::new();
+        for token in classes {
+            let token = token.as_ref();
+            let space = usize::from(!list.is_empty());
+            if token.len() > cap.saturating_sub(list.len() + space) {
+                return Err(ViewError::limit("binary_bytes", cap));
+            }
+            if token.is_empty()
+                || token
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(ViewError::invalid_field());
+            }
+            list.try_reserve(space + token.len())
+                .map_err(|_| ViewError::allocation_refused())?;
+            if space != 0 {
+                list.push(' ');
+            }
+            list.push_str(token);
+        }
+        Ok(Self(list))
+    }
+
+    /// The class tokens joined with single spaces.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Field for ClassList {
+    fn read(value: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
+        let text = String::read(value, b)?;
+        if !text.is_empty()
+            && text.split(' ').any(|token| {
+                token.is_empty()
+                    || token
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control())
+            })
+        {
+            return Err(ViewError::invalid_field());
+        }
+        Ok(Self(text))
+    }
+
+    fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
+        self.0.write(b)
+    }
+}
+
+impl AttributeText for ClassList {
+    fn attribute_text(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.as_str())
+    }
+}
+
+/// A same-document SVG reference, such as `#icon`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvgFragment(String);
+
+impl SvgFragment {
+    /// Parse an ASCII fragment identifier.
+    ///
+    /// # Errors
+    /// Returns a field error when the reference is not a local fragment.
+    pub fn parse(fragment: impl Into<String>) -> Result<Self, ViewError> {
+        let fragment = fragment.into();
+        let cap = crate::Limits::default().binary_bytes;
+        if fragment.len() > cap {
+            return Err(ViewError::limit("binary_bytes", cap));
+        }
+        if !fragment.strip_prefix('#').is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        }) {
+            return Err(ViewError::invalid_field());
+        }
+        Ok(Self(fragment))
+    }
+
+    /// The reference including its leading `#`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Field for SvgFragment {
+    fn read(value: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
+        Self::parse(String::read(value, b)?)
+    }
+
+    fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
+        self.0.write(b)
+    }
+}
+
+macro_rules! attribute_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$variant_meta])* $variant),+
+        }
+
+        impl $name {
+            /// The HTML attribute spelling.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $text),+ }
+            }
+        }
+
+        impl Field for $name {
+            fn read(value: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
+                match String::read(value, b)?.as_str() {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err(ViewError::invalid_field()),
+                }
+            }
+
+            fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
+                b.nodes(1)?;
+                crate::dispatch::admit_text(self.as_str(), b)?;
+                Ok(Value::Text(self.as_str().to_owned()))
+            }
+        }
+    };
+}
+
+attribute_enum! {
+    /// Browsing contexts supported by dynamic `target` attributes.
+    Target {
+        /// The current browsing context.
+        Same => "_self",
+        /// A new browsing context.
+        Blank => "_blank",
+        /// The parent browsing context.
+        Parent => "_parent",
+        /// The top-level browsing context.
+        Top => "_top",
+    }
+}
+
+attribute_enum! {
+    /// Safe input controls for a dynamic `type` attribute.
+    InputType {
+        /// Plain text.
+        Text => "text",
+        /// Search text.
+        Search => "search",
+        /// Telephone number.
+        Tel => "tel",
+        /// URL.
+        Url => "url",
+        /// Email address.
+        Email => "email",
+        /// Password.
+        Password => "password",
+        /// Numeric input.
+        Number => "number",
+        /// A slider.
+        Range => "range",
+        /// A checkbox.
+        Checkbox => "checkbox",
+        /// A radio button.
+        Radio => "radio",
+        /// A color picker.
+        Color => "color",
+        /// A date picker.
+        Date => "date",
+        /// A local date and time picker.
+        DateTimeLocal => "datetime-local",
+        /// A month picker.
+        Month => "month",
+        /// A time picker.
+        Time => "time",
+        /// A week picker.
+        Week => "week",
+        /// An ordinary button.
+        Button => "button",
+        /// A form submit button.
+        Submit => "submit",
+        /// A form reset button.
+        Reset => "reset",
+        /// A hidden form value.
+        Hidden => "hidden",
     }
 }
 
@@ -1247,7 +1518,7 @@ impl AttributeText for f64 {
         if self.is_finite() {
             Ok(())
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 }
@@ -1255,9 +1526,9 @@ impl AttributeText for f64 {
 /// Plain quoted attributes are encoded into one admitted allocation.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for an unsupported attribute name or non-finite float,
-/// [`ViewError::LimitExceeded`] before final encoded bytes exceed a phase/binary cap, or
-/// [`ViewError::AllocationRefused`].
+/// Returns [`crate::ViewErrorKind::InvalidField`] for an unsupported attribute name or non-finite float,
+/// [`crate::ViewErrorKind::LimitExceeded`] before final encoded bytes exceed a phase/binary cap, or
+/// [`crate::ViewErrorKind::AllocationRefused`].
 #[doc(hidden)]
 pub fn attribute_text<T: AttributeText>(
     v: &T,
@@ -1265,10 +1536,15 @@ pub fn attribute_text<T: AttributeText>(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if !text_attribute_name(name) {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     v.validate_attribute_text()?;
     let text = v.attribute_text();
+    if name.eq_ignore_ascii_case("phx-update")
+        && !matches!(text.as_ref(), "replace" | "ignore" | "append" | "prepend")
+    {
+        return Err(ViewError::invalid_field().with_field(name));
+    }
     if let std::borrow::Cow::Owned(ref text) = text {
         b.bytes(text.len())?;
     }
@@ -1306,7 +1582,7 @@ const BOOLEAN_ATTRIBUTES: &[&str] = &[
 /// Presence/omission for an allowlisted HTML boolean attribute.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for an unsupported name, or [`ViewError::LimitExceeded`] if the complete
+/// Returns [`crate::ViewErrorKind::InvalidField`] for an unsupported name, or [`crate::ViewErrorKind::LimitExceeded`] if the complete
 /// presence attribute cannot fit the phase.
 #[doc(hidden)]
 pub fn attribute_boolean(
@@ -1319,13 +1595,13 @@ pub fn attribute_boolean(
             .iter()
             .any(|allowed| name.eq_ignore_ascii_case(allowed))
     {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     b.nodes(1)?;
     if *v {
         let total_len = name.len() + 1;
         if total_len > b.limits.binary_bytes {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit("binary_bytes", b.limits.binary_bytes));
         }
         b.bytes(total_len)?;
         if total_len <= 23 {
@@ -1347,7 +1623,7 @@ pub fn attribute_boolean(
 /// Validated same-origin destination followed by HTML escaping.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] outside href/action, or [`ViewError::LimitExceeded`]/[`ViewError::AllocationRefused`]
+/// Returns [`crate::ViewErrorKind::InvalidField`] outside href/action, or [`crate::ViewErrorKind::LimitExceeded`]/[`crate::ViewErrorKind::AllocationRefused`]
 /// before constructing an oversized contextual binary.
 #[doc(hidden)]
 pub fn attribute_route(
@@ -1356,7 +1632,7 @@ pub fn attribute_route(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if !name.eq_ignore_ascii_case("href") && !name.eq_ignore_ascii_case("action") {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     attribute(v.as_str(), name, b)
 }
@@ -1366,7 +1642,7 @@ pub trait AttributeNumber: Field {
     /// Validate and format as a finite SVG numeric literal.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for non-finite values (`NaN` or infinities).
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for non-finite values (`NaN` or infinities).
     fn attribute_number(&self) -> Result<std::borrow::Cow<'_, str>, ViewError>;
 }
 
@@ -1381,7 +1657,7 @@ impl AttributeNumber for f64 {
         if self.is_finite() {
             Ok(std::borrow::Cow::Owned(self.to_string()))
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 }
@@ -1403,8 +1679,8 @@ impl_int_attribute_number!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 /// Canonical finite SVG geometry.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for an unsupported geometry attribute or non-finite value, or
-/// [`ViewError::LimitExceeded`]/[`ViewError::AllocationRefused`] before constructing the encoded attribute.
+/// Returns [`crate::ViewErrorKind::InvalidField`] for an unsupported geometry attribute or non-finite value, or
+/// [`crate::ViewErrorKind::LimitExceeded`]/[`crate::ViewErrorKind::AllocationRefused`] before constructing the encoded attribute.
 #[doc(hidden)]
 pub fn attribute_number<T: AttributeNumber>(
     v: &T,
@@ -1425,8 +1701,18 @@ pub fn attribute_number<T: AttributeNumber>(
             | "r"
             | "rx"
             | "ry"
+            | "dx"
+            | "dy"
+            | "refX"
+            | "refY"
+            | "fx"
+            | "fy"
+            | "fr"
+            | "markerWidth"
+            | "markerHeight"
+            | "offset"
     ) {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     let text = v.attribute_number()?;
     if let std::borrow::Cow::Owned(ref text) = text {
@@ -1438,8 +1724,8 @@ pub fn attribute_number<T: AttributeNumber>(
 /// Canonical SVG viewBox.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for a name other than viewBox, or
-/// [`ViewError::LimitExceeded`]/[`ViewError::AllocationRefused`] before constructing the encoded attribute.
+/// Returns [`crate::ViewErrorKind::InvalidField`] for a name other than viewBox, or
+/// [`crate::ViewErrorKind::LimitExceeded`]/[`crate::ViewErrorKind::AllocationRefused`] before constructing the encoded attribute.
 #[doc(hidden)]
 pub fn attribute_view_box(
     v: &ViewBox,
@@ -1447,7 +1733,7 @@ pub fn attribute_view_box(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if name != "viewBox" {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     attribute(&v.to_string(), name, b)
 }
@@ -1455,8 +1741,8 @@ pub fn attribute_view_box(
 /// Canonical SVG translation.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for a name other than transform, or
-/// [`ViewError::LimitExceeded`]/[`ViewError::AllocationRefused`] before constructing the encoded attribute.
+/// Returns [`crate::ViewErrorKind::InvalidField`] for a name other than transform, or
+/// [`crate::ViewErrorKind::LimitExceeded`]/[`crate::ViewErrorKind::AllocationRefused`] before constructing the encoded attribute.
 #[doc(hidden)]
 pub fn attribute_translate(
     v: &Translate,
@@ -1464,7 +1750,7 @@ pub fn attribute_translate(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if name != "transform" {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     attribute(&v.to_string(), name, b)
 }
@@ -1472,8 +1758,8 @@ pub fn attribute_translate(
 /// Validated SVG path data attribute (`d` on `<path>` only).
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for a name other than `d`, or
-/// [`ViewError::LimitExceeded`]/[`ViewError::AllocationRefused`] before
+/// Returns [`crate::ViewErrorKind::InvalidField`] for a name other than `d`, or
+/// [`crate::ViewErrorKind::LimitExceeded`]/[`crate::ViewErrorKind::AllocationRefused`] before
 /// constructing the encoded attribute.
 #[doc(hidden)]
 pub fn attribute_svg_path(
@@ -1482,7 +1768,7 @@ pub fn attribute_svg_path(
     b: &ProjectionBudget,
 ) -> Result<Dynamic, ViewError> {
     if name != "d" {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     attribute(v.as_str(), name, b)
 }
@@ -1507,8 +1793,8 @@ mod svg_path_tests {
         let invalid = vec![0xff; max + 1];
         for (bytes, result) in [
             (&path, Ok(max)),
-            (&oversized, Err(ViewError::LimitExceeded)),
-            (&invalid, Err(ViewError::LimitExceeded)),
+            (&oversized, Err(crate::ViewErrorKind::LimitExceeded)),
+            (&invalid, Err(crate::ViewErrorKind::LimitExceeded)),
         ] {
             let mut owner = RegionOwner::with_capacity(128, 16);
             let (raw, overflow) = owner
@@ -1528,7 +1814,9 @@ mod svg_path_tests {
                 ..Limits::default()
             });
             assert_eq!(
-                SvgPath::read(value, &b).map(|path| path.as_str().len()),
+                SvgPath::read(value, &b)
+                    .map(|path| path.as_str().len())
+                    .map_err(|error| error.kind()),
                 result
             );
         }

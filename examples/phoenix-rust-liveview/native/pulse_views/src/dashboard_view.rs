@@ -138,7 +138,7 @@ impl LiveView for PulseDashboard {
             // Step 2: filter the rows already on the page.
             DashboardEvent::Filter { status } => {
                 if !["all", "healthy", "degraded"].contains(&status.as_str()) {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 page.rows = filter_by_status(&page.fleet, &status)?;
                 page.status_filter = status;

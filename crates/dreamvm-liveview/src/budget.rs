@@ -38,6 +38,21 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    pub(crate) fn under_host_ceiling(self) -> Self {
+        let host = Self::default();
+        Self {
+            depth: self.depth.min(host.depth),
+            nodes: self.nodes.min(host.nodes),
+            rows: self.rows.min(host.rows),
+            binary_bytes: self.binary_bytes.min(host.binary_bytes),
+            bytes: self.bytes.min(host.bytes),
+            lookup_pairs: self.lookup_pairs.min(host.lookup_pairs),
+            candidate_pairs: self.candidate_pairs.min(host.candidate_pairs),
+        }
+    }
+}
+
 /// Shared candidate-pair ledger across map lookups in one phase.
 #[derive(Debug)]
 pub struct MapLookupBudget {
@@ -60,21 +75,12 @@ impl MapLookupBudget {
     /// Admit a lookup candidate cohort before inspecting candidate pairs.
     ///
     /// # Errors
-    /// Returns [`ViewError::LimitExceeded`] when the per-lookup or aggregate cap is exceeded.
+    /// Returns [`crate::ViewErrorKind::LimitExceeded`] when the per-lookup or aggregate cap is exceeded.
     pub(crate) fn admit(&self, cohort: usize) -> Result<(), ViewError> {
         if cohort > self.per_lookup_limit {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit("lookup_pairs", self.per_lookup_limit));
         }
-        let total = self
-            .used
-            .get()
-            .checked_add(cohort)
-            .ok_or(ViewError::LimitExceeded)?;
-        if total > self.aggregate_limit {
-            return Err(ViewError::LimitExceeded);
-        }
-        self.used.set(total);
-        Ok(())
+        charge(&self.used, cohort, "candidate_pairs", self.aggregate_limit)
     }
 }
 
@@ -134,17 +140,17 @@ impl ProjectionBudget {
     /// Charge roles before allocating or visiting them.
     ///
     /// # Errors
-    /// Returns [`ViewError::LimitExceeded`] before the node ceiling or arithmetic bound is crossed.
+    /// Returns [`crate::ViewErrorKind::LimitExceeded`] before the node ceiling or arithmetic bound is crossed.
     pub fn nodes(&self, count: usize) -> Result<(), ViewError> {
-        charge(&self.nodes, count, self.limits.nodes)
+        charge(&self.nodes, count, "nodes", self.limits.nodes)
     }
 
     /// Charge bytes before copying, escaping or constructing an encoded value.
     ///
     /// # Errors
-    /// Returns [`ViewError::LimitExceeded`] before the aggregate byte ceiling is crossed.
+    /// Returns [`crate::ViewErrorKind::LimitExceeded`] before the aggregate byte ceiling is crossed.
     pub fn bytes(&self, count: usize) -> Result<(), ViewError> {
-        charge(&self.bytes, count, self.limits.bytes)
+        charge(&self.bytes, count, "bytes", self.limits.bytes)
     }
 
     /// Remaining aggregate bytes available to a before-copy binary loan.
@@ -165,11 +171,11 @@ impl ProjectionBudget {
     /// any work admitted inside the callback remain charged to the phase ledger.
     ///
     /// # Errors
-    /// Returns [`ViewError::LimitExceeded`] at the logical depth/node ceiling, or the callback error.
+    /// Returns [`crate::ViewErrorKind::LimitExceeded`] at the logical depth/node ceiling, or the callback error.
     pub fn nested<R>(&self, f: impl FnOnce() -> Result<R, ViewError>) -> Result<R, ViewError> {
         let depth = self.depth.get();
         if depth >= self.limits.depth {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit("depth", self.limits.depth));
         }
         self.nodes(1)?;
         self.depth.set(depth + 1);
@@ -184,13 +190,18 @@ impl ProjectionBudget {
     }
 }
 
-fn charge(counter: &Cell<usize>, count: usize, limit: usize) -> Result<(), ViewError> {
+fn charge(
+    counter: &Cell<usize>,
+    count: usize,
+    name: &'static str,
+    limit: usize,
+) -> Result<(), ViewError> {
     let total = counter
         .get()
         .checked_add(count)
-        .ok_or(ViewError::LimitExceeded)?;
+        .ok_or_else(|| ViewError::limit(name, limit))?;
     if total > limit {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit(name, limit));
     }
     counter.set(total);
     Ok(())

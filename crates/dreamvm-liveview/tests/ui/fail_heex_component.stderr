@@ -1,0 +1,11 @@
+error: render a Component<A> with {@comp} instead of a Phoenix component tag at line 1, column 1
+ --> tests/ui/fail_heex_component.rs:6:25
+  |
+6 |     let _ = heex!(Page, "<.button />");
+  |                         ^^^^^^^^^^^^^
+
+error: render a Component<A> with {@comp} instead of a Phoenix component tag at line 1, column 1
+ --> tests/ui/fail_heex_component.rs:7:29
+  |
+7 |     let _ = heex_svg!(Page, "<Icons.shape />");
+  |                             ^^^^^^^^^^^^^^^^^

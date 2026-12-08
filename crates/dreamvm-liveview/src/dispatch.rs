@@ -11,8 +11,9 @@ use crate::view::{
     insert_option_nodes,
 };
 use crate::{
-    Assigns, Dynamic, EventOutcome, InternalRoute, LiveEvent, LiveView, LiveViewError, MountCtx,
-    Payload, ProjectionBudget, RowKey, Value, ViewCtx, ViewError, ViewReady, ViewStep,
+    Assigns, Dynamic, EventOutcome, InternalRoute, Limits, LiveEvent, LiveView, LiveViewError,
+    MountCtx, Payload, ProjectionBudget, RowKey, Value, ViewCtx, ViewError, ViewErrorKind,
+    ViewReady, ViewStep,
 };
 use dreamvm::__private::core_bif::dev_abi::{DevLiveViewCallback, LiveViewRouter, liveview_router};
 use dreamvm::__private::core_bif::{
@@ -119,6 +120,7 @@ struct Started {
     connected: bool,
     live_action: Option<String>,
     render_gen: u64,
+    limits: Limits,
     step: StartedStep,
 }
 
@@ -135,7 +137,7 @@ impl Started {
             StartedStep::Ignored => return Ok(Action::default()),
             StartedStep::Ready(action) => action,
             StartedStep::Async(step) => {
-                let mut ctx = ViewCtx::new(bif, self.connected, self.live_action);
+                let mut ctx = ViewCtx::new(bif, self.connected, self.live_action, self.limits);
                 step(&mut ctx).await.map_err(|err| match err {
                     LiveViewError::View(err) => BifCallError::Bif(view_err_to_bif_err(err)),
                     LiveViewError::Beam(err) => err,
@@ -191,7 +193,7 @@ impl<'a> TurnArgs<'a> {
         self.args
             .get(index)
             .copied()
-            .ok_or(ViewError::ProjectionRefused)
+            .ok_or_else(ViewError::projection_refused)
     }
 
     #[inline(always)]
@@ -207,7 +209,7 @@ impl<'a> TurnArgs<'a> {
         self.with_text(index, b, |text| {
             let mut out = String::new();
             out.try_reserve(text.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             out.push_str(text);
             Ok(out)
         })
@@ -224,16 +226,16 @@ impl<'a> TurnArgs<'a> {
             .value_ref()
             .with_binary_bytes_bounded(b.limits.binary_bytes.min(b.remaining_bytes()), |bytes| {
                 b.bytes(bytes.len())?;
-                read(std::str::from_utf8(bytes).map_err(|_| ViewError::InvalidField)?)
+                read(std::str::from_utf8(bytes).map_err(|_| ViewError::invalid_field())?)
             })?
-            .ok_or(ViewError::InvalidField)?
+            .ok_or_else(ViewError::invalid_field)?
     }
 
     fn boolean(&self, index: usize) -> Result<bool, ViewError> {
         match self.arg(index)?.as_atom() {
             Some(ATOM_TRUE) => Ok(true),
             Some(ATOM_FALSE) => Ok(false),
-            _ => Err(ViewError::InvalidField),
+            _ => Err(ViewError::invalid_field()),
         }
     }
 }
@@ -249,6 +251,7 @@ type Callback = for<'a> fn(TurnArgs<'a>, &MountCtx<'a>) -> Result<StartedStep, V
 #[derive(Clone, Copy)]
 pub struct Registration {
     name: &'static str,
+    limits: fn() -> Limits,
     template: fn() -> (&'static [&'static str], u64, bool, ContentContext),
     mount: Callback,
     event: Callback,
@@ -260,10 +263,15 @@ pub struct Registration {
 inventory::collect!(Registration);
 
 impl Registration {
+    fn budget(&self) -> ProjectionBudget {
+        ProjectionBudget::new((self.limits)().under_host_ceiling())
+    }
+
     /// Erase a typed view's immutable callbacks without retaining an instance.
     pub const fn of<V: LiveView>() -> Self {
         Self {
             name: V::NAME,
+            limits: V::limits,
             template: || {
                 let t = V::template();
                 (t.statics, t.fingerprint, t.root, t.context)
@@ -273,28 +281,30 @@ impl Registration {
                 let session = turn.payload(2, ctx.budget)?;
                 let connect = turn.payload(3, ctx.budget)?;
                 let step = V::mount(params, session, connect, ctx)?;
-                finish_step(step, ctx.take_flash_ops(), ctx.discarded_flash_cost())
+                finish_step(
+                    step,
+                    ctx.take_flash_ops(),
+                    ctx.discarded_flash_cost(),
+                    ctx.budget.limits,
+                )
             },
             event: |turn, ctx| {
-                let name = turn.text(1, ctx.budget)?;
                 let payload = turn.payload(2, ctx.budget)?;
                 let source = turn.payload(3, ctx.budget)?;
-                let event = V::Event::decode(&name, payload, ctx.budget)?;
+                let event = turn.with_text(1, ctx.budget, |name| {
+                    V::Event::decode(name, payload, ctx.budget).map_err(|err| {
+                        if err.kind() == ViewErrorKind::UnknownEvent {
+                            err.with_event(name)
+                        } else {
+                            err
+                        }
+                    })
+                })?;
                 let assigns = V::Assigns::decode(source, ctx.budget)?;
                 Ok(run_async(move |ctx| {
                     Box::pin(async move {
-                        let mut result = V::handle_event(event, assigns, ctx).await?;
-                        let merge_discarded =
-                            merge_and_fold_flash(&mut ctx.flash_ops, &mut result.effects.flash_ops);
-                        let total = (
-                            ctx.discarded_flash_cost.0
-                                + merge_discarded.0
-                                + result.effects.discarded_flash_cost.0,
-                            ctx.discarded_flash_cost.1
-                                + merge_discarded.1
-                                + result.effects.discarded_flash_cost.1,
-                        );
-                        Ok(ready(result, true, total)?)
+                        let result = V::handle_event(event, assigns, ctx).await?;
+                        Ok(ready_from_ctx(ctx, result, true)?)
                     })
                 }))
             },
@@ -302,24 +312,16 @@ impl Registration {
                 let message = turn.payload(1, ctx.budget)?;
                 let info = match message.assign::<V::Info>("__dreamvm_value__") {
                     Ok(info) => info,
-                    Err(ViewError::UnknownEvent) => return Ok(StartedStep::Ignored),
+                    Err(err) if err.kind() == ViewErrorKind::UnknownEvent => {
+                        return Ok(StartedStep::Ignored);
+                    }
                     Err(e) => return Err(e),
                 };
                 let assigns = V::Assigns::decode(turn.payload(2, ctx.budget)?, ctx.budget)?;
                 Ok(run_async(move |ctx| {
                     Box::pin(async move {
-                        let mut result = V::handle_info(info, assigns, ctx).await?;
-                        let merge_discarded =
-                            merge_and_fold_flash(&mut ctx.flash_ops, &mut result.effects.flash_ops);
-                        let total = (
-                            ctx.discarded_flash_cost.0
-                                + merge_discarded.0
-                                + result.effects.discarded_flash_cost.0,
-                            ctx.discarded_flash_cost.1
-                                + merge_discarded.1
-                                + result.effects.discarded_flash_cost.1,
-                        );
-                        Ok(ready(result, false, total)?)
+                        let result = V::handle_info(info, assigns, ctx).await?;
+                        Ok(ready_from_ctx(ctx, result, false)?)
                     })
                 }))
             },
@@ -328,14 +330,19 @@ impl Registration {
                 let assigns = V::Assigns::decode(turn.payload(3, ctx.budget)?, ctx.budget)?;
                 let params = turn.payload(1, ctx.budget)?;
                 let step = V::handle_params(params, route, assigns, ctx)?;
-                finish_step(step, ctx.take_flash_ops(), ctx.discarded_flash_cost())
+                finish_step(
+                    step,
+                    ctx.take_flash_ops(),
+                    ctx.discarded_flash_cost(),
+                    ctx.budget.limits,
+                )
             },
             render: |source, track, b| {
                 let template = V::template();
                 if template.context != ContentContext::Html
                     || template.statics.len() != template.slots.len() + 1
                 {
-                    return Err(ViewError::InvalidContext);
+                    return Err(ViewError::invalid_context());
                 }
                 source.ensure_map()?;
                 let ssr_static = !track && source.connected_flag()? == Some(false);
@@ -344,7 +351,7 @@ impl Registration {
                     let mut dynamics = Vec::new();
                     dynamics
                         .try_reserve(template.slots.len())
-                        .map_err(|_| ViewError::AllocationRefused)?;
+                        .map_err(|_| ViewError::allocation_refused())?;
                     for slot in template.slots {
                         let changed = match (track, slot.stream) {
                             (false, _) => true,
@@ -365,6 +372,32 @@ impl Registration {
             },
         }
     }
+}
+
+fn ready_from_ctx<A: Assigns>(
+    ctx: &mut ViewCtx<'_>,
+    mut result: ViewReady<A>,
+    event: bool,
+) -> Result<Action, ViewError> {
+    if matches!(result.event_reply, EventOutcome::NoReply) {
+        result.event_reply = std::mem::replace(&mut ctx.event_reply, EventOutcome::NoReply);
+    }
+    if !ctx.effects.pushes.is_empty() {
+        let mut pushes = std::mem::take(&mut ctx.effects.pushes);
+        pushes.append(&mut result.effects.pushes);
+        result.effects.pushes = pushes;
+    }
+    let merge_discarded =
+        merge_and_fold_flash(&mut ctx.effects.flash_ops, &mut result.effects.flash_ops);
+    let total = (
+        ctx.effects.discarded_flash_cost.0
+            + merge_discarded.0
+            + result.effects.discarded_flash_cost.0,
+        ctx.effects.discarded_flash_cost.1
+            + merge_discarded.1
+            + result.effects.discarded_flash_cost.1,
+    );
+    ready(result, event, total, ctx.budget().limits)
 }
 
 pub(crate) fn flash_op_cost(op: &FlashOp) -> (usize, usize) {
@@ -407,6 +440,7 @@ fn finish_step<A: Assigns + Send>(
     step: ViewStep<A>,
     mut ctx_flash: Vec<FlashOp>,
     ctx_discarded: (usize, usize),
+    limits: Limits,
 ) -> Result<StartedStep, ViewError> {
     Ok(match step.0 {
         Step::Ready(result) => {
@@ -417,25 +451,15 @@ fn finish_step<A: Assigns + Send>(
                 ctx_discarded.0 + merge_discarded.0 + result.effects.discarded_flash_cost.0,
                 ctx_discarded.1 + merge_discarded.1 + result.effects.discarded_flash_cost.1,
             );
-            StartedStep::Ready(ready(result, false, total)?)
+            StartedStep::Ready(ready(result, false, total, limits)?)
         }
         Step::Async(step) => run_async(move |ctx| {
             Box::pin(async move {
-                ctx.flash_ops = ctx_flash;
-                ctx.discarded_flash_cost.0 += ctx_discarded.0;
-                ctx.discarded_flash_cost.1 += ctx_discarded.1;
-                let mut result = step(ctx).await?;
-                let merge_discarded =
-                    merge_and_fold_flash(&mut ctx.flash_ops, &mut result.effects.flash_ops);
-                let total = (
-                    ctx.discarded_flash_cost.0
-                        + merge_discarded.0
-                        + result.effects.discarded_flash_cost.0,
-                    ctx.discarded_flash_cost.1
-                        + merge_discarded.1
-                        + result.effects.discarded_flash_cost.1,
-                );
-                Ok(ready(result, false, total)?)
+                ctx.effects.flash_ops = ctx_flash;
+                ctx.effects.discarded_flash_cost.0 += ctx_discarded.0;
+                ctx.effects.discarded_flash_cost.1 += ctx_discarded.1;
+                let result = step(ctx).await?;
+                Ok(ready_from_ctx(ctx, result, false)?)
             })
         }),
     })
@@ -445,8 +469,9 @@ fn ready<A: Assigns>(
     result: ViewReady<A>,
     event: bool,
     discarded_flash: (usize, usize),
+    limits: Limits,
 ) -> Result<Action, ViewError> {
-    let b = ProjectionBudget::default();
+    let b = ProjectionBudget::new(limits);
     if discarded_flash.0 > 0 {
         b.nodes(discarded_flash.0)?;
     }
@@ -462,7 +487,7 @@ fn ready<A: Assigns>(
             admit_pairs(&pairs, &b)?;
             Some(pairs)
         }
-        _ => return Err(ViewError::InvalidField),
+        _ => return Err(ViewError::invalid_field()),
     };
     for (name, payload) in &result.effects.pushes {
         b.nodes(2)?;
@@ -518,7 +543,7 @@ fn admit_stream_op(op: &StreamOp, b: &ProjectionBudget) -> Result<(), ViewError>
             b.nodes(STREAM_NODES + insert_option_nodes(*insert, *reset))?;
             admit_stream_name(name, b)?;
             if rows.len() > b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit("rows", b.row_limit()));
             }
             for (dom_id, row) in rows {
                 b.nodes(STREAM_ROW_NODES)?;
@@ -549,7 +574,7 @@ fn admit_stream_op(op: &StreamOp, b: &ProjectionBudget) -> Result<(), ViewError>
 
 pub(crate) fn admit_text(text: &str, b: &ProjectionBudget) -> Result<(), ViewError> {
     if text.len() > b.limits.binary_bytes {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit("binary_bytes", b.limits.binary_bytes));
     }
     b.bytes(text.len())
 }
@@ -570,7 +595,7 @@ pub(crate) fn admit_value(v: &Value, b: &ProjectionBudget) -> Result<(), ViewErr
         Value::Integer(_) | Value::Unsigned(_) | Value::Bool(_) | Value::Nil => b.nodes(1),
         Value::Float(n) => {
             if !n.is_finite() {
-                return Err(ViewError::InvalidField);
+                return Err(ViewError::invalid_field());
             }
             b.nodes(1)
         }
@@ -598,7 +623,7 @@ pub(crate) fn admit_value(v: &Value, b: &ProjectionBudget) -> Result<(), ViewErr
         }),
         Value::List(values) => b.nested(|| {
             if values.len() > b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit("rows", b.row_limit()));
             }
             for v in values {
                 b.nodes(1)?;
@@ -621,13 +646,17 @@ fn view_index() -> &'static HashMap<&'static str, Option<&'static Registration>>
     })
 }
 
-fn find(turn: &TurnArgs<'_>, b: &ProjectionBudget) -> Result<&'static Registration, ViewError> {
-    turn.with_text(0, b, |key| {
-        view_index()
+fn find(turn: &TurnArgs<'_>) -> Result<(&'static Registration, ProjectionBudget), ViewError> {
+    turn.with_text(0, &ProjectionBudget::default(), |key| {
+        let view = view_index()
             .get(key)
             .copied()
             .flatten()
-            .ok_or(ViewError::UnknownView)
+            .ok_or_else(ViewError::unknown_view)?;
+        let budget = view.budget();
+        budget.nodes(1)?;
+        admit_text(key, &budget)?;
+        Ok((view, budget))
     })
 }
 
@@ -708,6 +737,7 @@ fn start_view(
         connected,
         live_action,
         render_gen,
+        limits: budget.limits,
         step: run(turn, &ctx)?,
     })
 }
@@ -1005,7 +1035,7 @@ fn encode_dynamic<S: TermSink>(sink: &mut S, v: Dynamic) -> Result<RawWord, Enco
         D::Unchanged => sink.intern_cached_atom(&ATOM_NIL),
         D::Empty => sink.write_binary(&[]),
         D::InlineAscii { buf, len } => sink.write_binary(&buf[..usize::from(len)]),
-        D::Text(s) => sink.write_binary(s.as_bytes()),
+        D::Text(s) | D::SafeHtml(s) => sink.write_binary(s.as_bytes()),
         D::Rendered(p) => encode_prepared(sink, p),
         D::Rows(rows) => {
             let tag = sink.intern_cached_atom(&ATOM_ROWS)?;
@@ -1051,7 +1081,7 @@ fn encode_dynamic_ref<S: TermSink>(sink: &mut S, v: &Dynamic) -> Result<RawWord,
         D::Unchanged => sink.intern_cached_atom(&ATOM_NIL),
         D::Empty => sink.write_binary(&[]),
         D::InlineAscii { buf, len } => sink.write_binary(&buf[..usize::from(*len)]),
-        D::Text(s) => sink.write_binary(s.as_bytes()),
+        D::Text(s) | D::SafeHtml(s) => sink.write_binary(s.as_bytes()),
         D::Rendered(p) => {
             let tag = sink.intern_cached_atom(&ATOM_RENDERED)?;
             let statics = encode_statics(sink, p.statics)?;
@@ -1111,18 +1141,12 @@ const fn encode_err_to_bif_err(err: EncodeError) -> BifErr {
     }
 }
 
-#[inline]
-const fn view_err_to_bif_err(err: ViewError) -> BifErr {
-    match err {
-        ViewError::LimitExceeded | ViewError::AllocationRefused => BifErr::SystemLimit,
-        ViewError::UnknownView
-        | ViewError::UnknownEvent
-        | ViewError::ProjectionRefused
-        | ViewError::InvalidField
-        | ViewError::InvalidContext
-        | ViewError::DuplicateKey
-        | ViewError::InvalidRoute
-        | ViewError::MultipleNavigation => BifErr::BadArg,
+fn view_err_to_bif_err(err: ViewError) -> BifErr {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr().lock(), "LiveView: {err}");
+    match err.kind() {
+        ViewErrorKind::LimitExceeded | ViewErrorKind::AllocationRefused => BifErr::SystemLimit,
+        _ => BifErr::BadArg,
     }
 }
 
@@ -1174,10 +1198,11 @@ fn cbif_liveview_template<'ctx, 'call, 'vm>(
         Ok(raw) => raw,
         Err(err) => return BifRet::err(err),
     };
-    let budget = ProjectionBudget::default();
-    match find(&TurnArgs::from_env(env, &raw), &budget) {
-        Ok(view) => template_header(env, view, &budget),
-        Err(ViewError::UnknownView) => leaf_bif(env, args, |router| router.template),
+    match find(&TurnArgs::from_env(env, &raw)) {
+        Ok((view, budget)) => template_header(env, view, &budget),
+        Err(err) if err.kind() == ViewErrorKind::UnknownView => {
+            leaf_bif(env, args, |router| router.template)
+        }
         Err(err) => BifRet::err(view_err_to_bif_err(err)),
     }
 }
@@ -1197,9 +1222,8 @@ fn cbif_liveview_template_paired<'ctx, 'call, 'vm>(
     if !is_linked_gen(raw[1]) {
         return leaf_bif(env, args, |router| router.template_paired);
     }
-    let budget = ProjectionBudget::default();
-    match find(&TurnArgs::from_env(env, &raw), &budget) {
-        Ok(view) => template_header(env, view, &budget),
+    match find(&TurnArgs::from_env(env, &raw)) {
+        Ok((view, budget)) => template_header(env, view, &budget),
         Err(err) => BifRet::err(view_err_to_bif_err(err)),
     }
 }
@@ -1212,7 +1236,7 @@ fn leaf_bif<'ctx, 'call, 'vm>(
 ) -> BifRet<'call> {
     match liveview_router(env) {
         Some(router) => bif(router)(env, args),
-        None => BifRet::err(view_err_to_bif_err(ViewError::UnknownView)),
+        None => BifRet::err(view_err_to_bif_err(ViewError::unknown_view())),
     }
 }
 
@@ -1249,10 +1273,11 @@ fn cbif_liveview_render_dynamics<'ctx, 'call, 'vm>(
         Ok(raw) => raw,
         Err(err) => return BifRet::err(err),
     };
-    let budget = ProjectionBudget::default();
-    match find(&TurnArgs::from_env(env, &raw), &budget) {
-        Ok(view) => render_view(env, view, &raw, &budget),
-        Err(ViewError::UnknownView) => leaf_bif(env, args, |router| router.render_dynamics),
+    match find(&TurnArgs::from_env(env, &raw)) {
+        Ok((view, budget)) => render_view(env, view, &raw, &budget),
+        Err(err) if err.kind() == ViewErrorKind::UnknownView => {
+            leaf_bif(env, args, |router| router.render_dynamics)
+        }
         Err(err) => BifRet::err(view_err_to_bif_err(err)),
     }
 }
@@ -1272,9 +1297,8 @@ fn cbif_liveview_render_dynamics_paired<'ctx, 'call, 'vm>(
     if !is_linked_gen(raw[3]) {
         return leaf_bif(env, args, |router| router.render_dynamics_paired);
     }
-    let budget = ProjectionBudget::default();
-    match find(&TurnArgs::from_env(env, &raw), &budget) {
-        Ok(view) => render_view(env, view, &raw[..3], &budget),
+    match find(&TurnArgs::from_env(env, &raw)) {
+        Ok((view, budget)) => render_view(env, view, &raw[..3], &budget),
         Err(err) => BifRet::err(view_err_to_bif_err(err)),
     }
 }
@@ -1297,11 +1321,10 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
     for (word, arg) in raw.iter_mut().zip(args) {
         *word = arg.raw();
     }
-    let budget = ProjectionBudget::default();
     let found = {
         let turn = TurnArgs::from_env(env, &raw[..args.len()]);
-        match find(&turn, &budget) {
-            Ok(view) => Some(start_view(
+        match find(&turn) {
+            Ok((view, budget)) => Some(start_view(
                 callback,
                 LINKED_RENDER_GEN,
                 view,
@@ -1309,12 +1332,12 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
                 &caller_pid(env),
                 &budget,
             )),
-            Err(ViewError::UnknownView) => None,
+            Err(err) if err.kind() == ViewErrorKind::UnknownView => None,
             Err(err) => Some(Err(err)),
         }
     };
     let Some(started) = found else {
-        let router = liveview_router(env).ok_or(start_err(ViewError::UnknownView))?;
+        let router = liveview_router(env).ok_or_else(|| start_err(ViewError::unknown_view()))?;
         return (router.start)(callback, env, args, caller);
     };
     let started = started.map_err(start_err)?;
@@ -1332,7 +1355,7 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
     }))
 }
 
-const fn start_err(err: ViewError) -> ReentrantStartErr {
+fn start_err(err: ViewError) -> ReentrantStartErr {
     ReentrantStartErr::Fast(view_err_to_bif_err(err))
 }
 
@@ -1468,7 +1491,7 @@ mod leaf {
                             .and_then(|(last, args)| {
                                 Some((args, u64::try_from(last.as_small()?).ok()?))
                             })
-                            .ok_or(ViewError::ProjectionRefused)?;
+                            .ok_or_else(ViewError::projection_refused)?;
                         let turn = TurnArgs {
                             spaces: lent.spaces,
                             overflow: lent.overflow,
@@ -1476,8 +1499,7 @@ mod leaf {
                             atoms: lent.atoms,
                             args,
                         };
-                        let budget = ProjectionBudget::default();
-                        let view = find(&turn, &budget)?;
+                        let (view, budget) = find(&turn)?;
                         let callback = DevLiveViewCallback::ALL[CALLBACK];
                         start_view(callback, render_gen, view, turn, dec.caller_pid(), &budget)
                     })

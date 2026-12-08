@@ -1,0 +1,20 @@
+error[E0080]: evaluation panicked: static phx-* event is absent from LiveEvent::EVENT_NAMES
+  --> tests/ui/fail_static_event.rs:10:15
+   |
+10 |   const _: () = heex!(Page, r#"<button phx-click="typo">Save</button>"#)
+   |  _______________^
+11 | |     .assert_events_valid::<Event>();
+   | |___________________________________^ evaluation of `_` failed inside this call
+   |
+note: inside `Template::<Page>::assert_events_valid::<Event>`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: src/render.rs
+   |
+   | /             assert!(
+   | |                 j < E::EVENT_NAMES.len(),
+   | |                 "static phx-* event is absent from LiveEvent::EVENT_NAMES"
+   | |             );
+   | |_____________- in this macro invocation

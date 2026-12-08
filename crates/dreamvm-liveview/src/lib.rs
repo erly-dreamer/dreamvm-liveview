@@ -45,6 +45,7 @@ extern crate self as dreamvm_liveview;
 mod budget;
 mod dispatch;
 mod field;
+mod fragment;
 pub mod html;
 mod native_codec;
 mod render;
@@ -53,9 +54,10 @@ mod view;
 pub use budget::{Limits, MapLookupBudget, ProjectionBudget};
 pub use dreamvm_liveview_macro::{Assigns, Field, LiveEvent, heex, heex_svg};
 pub use field::{Field, Value};
+pub use fragment::SafeFragment;
 pub use html::{
-    AttributeHref, AttributeNumber, AttributeText, ExternalUrl, Href, InternalRoute, SvgNumber,
-    SvgPath, SvgPathError, Translate, ViewBox,
+    AttributeHref, AttributeNumber, AttributeText, ClassList, ExternalUrl, Href, InputType,
+    InternalRoute, SvgFragment, SvgNumber, SvgPath, SvgPathError, Target, Translate, ViewBox,
 };
 #[doc(hidden)]
 pub use inventory;
@@ -84,8 +86,27 @@ pub const MAX_MAP_PAIRS: usize = 4096;
 
 /// Callback, conversion or admission failure. Malformed wire input raises
 /// `badarg`; budget and allocation refusals raise `system_limit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewError(Box<ViewErrorInner>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ViewErrorInner {
+    kind: ViewErrorKind,
+    field: Option<&'static str>,
+    detail: Option<ErrorDetail>,
+}
+
+const MAX_ERROR_NAME_BYTES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ErrorDetail {
+    Event(String),
+    Limit(&'static str, usize),
+}
+
+/// Programmatic classification of a LiveView failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewError {
+pub enum ViewErrorKind {
     /// No immutable registration has this route key.
     UnknownView,
     /// Unknown event or server-message tag.
@@ -108,26 +129,155 @@ pub enum ViewError {
     MultipleNavigation,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<ViewError>() == 8);
+    assert!(std::mem::size_of::<Result<(), ViewError>>() == 8);
+};
+
+impl ViewError {
+    /// Construct a failure without additional context.
+    #[must_use]
+    pub fn new(kind: ViewErrorKind) -> Self {
+        Self(Box::new(ViewErrorInner {
+            kind,
+            field: None,
+            detail: None,
+        }))
+    }
+
+    /// Classify the failure independently of its diagnostic details.
+    #[must_use]
+    pub const fn kind(&self) -> ViewErrorKind {
+        self.0.kind
+    }
+
+    /// Attach the innermost known schema field name.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_field(mut self, field: &'static str) -> Self {
+        self.0
+            .field
+            .get_or_insert(&field[..field.floor_char_boundary(MAX_ERROR_NAME_BYTES)]);
+        self
+    }
+
+    /// Describe the exceeded ceiling.
+    #[must_use]
+    pub fn limit(name: &'static str, bound: usize) -> Self {
+        let mut err = Self::new(ViewErrorKind::LimitExceeded);
+        err.0.detail = Some(ErrorDetail::Limit(
+            &name[..name.floor_char_boundary(MAX_ERROR_NAME_BYTES)],
+            bound,
+        ));
+        err
+    }
+
+    /// Describe an unrecognized event using at most 64 bytes of its name.
+    #[must_use]
+    pub fn unknown_event_named(event: &str) -> Self {
+        Self::unknown_event().with_event(event)
+    }
+
+    pub(crate) fn with_event(mut self, event: &str) -> Self {
+        self.0.detail.get_or_insert_with(|| {
+            ErrorDetail::Event(event[..event.floor_char_boundary(MAX_ERROR_NAME_BYTES)].into())
+        });
+        self
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::UnknownView`].
+    #[must_use]
+    pub fn unknown_view() -> Self {
+        Self::new(ViewErrorKind::UnknownView)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::UnknownEvent`].
+    #[must_use]
+    pub fn unknown_event() -> Self {
+        Self::new(ViewErrorKind::UnknownEvent)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::ProjectionRefused`].
+    #[must_use]
+    pub fn projection_refused() -> Self {
+        Self::new(ViewErrorKind::ProjectionRefused)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::InvalidField`].
+    #[must_use]
+    pub fn invalid_field() -> Self {
+        Self::new(ViewErrorKind::InvalidField)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::InvalidContext`].
+    #[must_use]
+    pub fn invalid_context() -> Self {
+        Self::new(ViewErrorKind::InvalidContext)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::LimitExceeded`].
+    #[must_use]
+    pub fn limit_exceeded() -> Self {
+        Self::new(ViewErrorKind::LimitExceeded)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::AllocationRefused`].
+    #[must_use]
+    pub fn allocation_refused() -> Self {
+        Self::new(ViewErrorKind::AllocationRefused)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::DuplicateKey`].
+    #[must_use]
+    pub fn duplicate_key() -> Self {
+        Self::new(ViewErrorKind::DuplicateKey)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::InvalidRoute`].
+    #[must_use]
+    pub fn invalid_route() -> Self {
+        Self::new(ViewErrorKind::InvalidRoute)
+    }
+
+    /// Construct a failure of kind [`ViewErrorKind::MultipleNavigation`].
+    #[must_use]
+    pub fn multiple_navigation() -> Self {
+        Self::new(ViewErrorKind::MultipleNavigation)
+    }
+}
+
 impl std::fmt::Display for ViewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::UnknownView => "no registered Rust LiveView matches route key",
-            Self::UnknownEvent => "unrecognized client event or server info message tag",
-            Self::ProjectionRefused => "scoped BEAM term projection refused",
-            Self::InvalidField => "missing or ill-typed LiveView field",
-            Self::InvalidContext => {
+        f.write_str(match self.kind() {
+            ViewErrorKind::UnknownView => "no registered Rust LiveView matches route key",
+            ViewErrorKind::UnknownEvent => "unrecognized client event or server info message tag",
+            ViewErrorKind::ProjectionRefused => "scoped BEAM term projection refused",
+            ViewErrorKind::InvalidField => "missing or ill-typed LiveView field",
+            ViewErrorKind::InvalidContext => {
                 "template fragment rendered in incompatible HTML/SVG/text context"
             }
-            Self::LimitExceeded => "LiveView turn exceeded configured projection or render budget",
-            Self::AllocationRefused => "fallible container allocation refused",
-            Self::DuplicateKey => "duplicate keyed-row ID in LiveView collection",
-            Self::InvalidRoute => {
+            ViewErrorKind::LimitExceeded => {
+                "LiveView turn exceeded configured projection or render budget"
+            }
+            ViewErrorKind::AllocationRefused => "fallible container allocation refused",
+            ViewErrorKind::DuplicateKey => "duplicate keyed-row ID in LiveView collection",
+            ViewErrorKind::InvalidRoute => {
                 "navigation target must be a relative internal path starting with '/'"
             }
-            Self::MultipleNavigation => {
+            ViewErrorKind::MultipleNavigation => {
                 "at most one push_patch or push_navigate is allowed per turn"
             }
-        })
+        })?;
+        if let Some(field) = self.0.field {
+            write!(f, " (field {field:?})")?;
+        }
+        match &self.0.detail {
+            Some(ErrorDetail::Event(event)) => write!(f, " (event {event:?})")?,
+            Some(ErrorDetail::Limit(name, bound)) => write!(f, " ({name} <= {bound})")?,
+            None => (),
+        }
+        Ok(())
     }
 }
 impl std::error::Error for ViewError {}
@@ -195,13 +345,13 @@ impl<'a> MapValueRef<'a> {
     /// Whether this value is a BEAM map (`FlatMap` or `HAMT`).
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a boxed pointer is invalid.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a boxed pointer is invalid.
     pub fn is_map(&self) -> Result<bool, ViewError> {
         let read = self.turn_read();
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
             return Ok(false);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         let sub = hdr & HDR_SUBTAG_MASK;
         Ok(sub == HDR_FLATMAP || sub == HDR_HAMT_NODE)
     }
@@ -209,7 +359,7 @@ impl<'a> MapValueRef<'a> {
     /// Read a signed integer within Rust's full `i64` range (`TAG_SMALL` or 1-limb `HDR_BIG_INT`).
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a boxed pointer is invalid.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a boxed pointer is invalid.
     pub fn as_i64(&self) -> Result<Option<i64>, ViewError> {
         if let Some(small) = self.raw.as_small() {
             return Ok(Some(small));
@@ -218,7 +368,7 @@ impl<'a> MapValueRef<'a> {
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         if (hdr & HDR_SUBTAG_MASK) != HDR_BIG_INT {
             return Ok(None);
         }
@@ -230,7 +380,7 @@ impl<'a> MapValueRef<'a> {
         if n > 1 {
             return Ok(None);
         }
-        let limb = tail.get(1).ok_or(ViewError::ProjectionRefused)?.0;
+        let limb = tail.get(1).ok_or_else(ViewError::projection_refused)?.0;
         if !neg {
             Ok(i64::try_from(limb).ok())
         } else if limb == (1u64 << 63) {
@@ -243,7 +393,7 @@ impl<'a> MapValueRef<'a> {
     /// Read an unsigned integer within Rust's full `u64` range (`TAG_SMALL` or 1-limb non-negative `HDR_BIG_INT`).
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a boxed pointer is invalid.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a boxed pointer is invalid.
     pub fn as_u64(&self) -> Result<Option<u64>, ViewError> {
         if let Some(small) = self.raw.as_small() {
             return Ok(u64::try_from(small).ok());
@@ -252,7 +402,7 @@ impl<'a> MapValueRef<'a> {
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         if (hdr & HDR_SUBTAG_MASK) != HDR_BIG_INT {
             return Ok(None);
         }
@@ -266,27 +416,27 @@ impl<'a> MapValueRef<'a> {
         if n > 1 {
             return Ok(None);
         }
-        let limb = tail.get(1).ok_or(ViewError::ProjectionRefused)?.0;
+        let limb = tail.get(1).ok_or_else(ViewError::projection_refused)?.0;
         Ok(Some(limb))
     }
 
     /// Read a finite IEEE-754 floating-point value (`HDR_FLOAT`).
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a boxed pointer is invalid or a boxed float is non-finite.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a boxed pointer is invalid or a boxed float is non-finite.
     pub fn as_f64(&self) -> Result<Option<f64>, ViewError> {
         let read = self.turn_read();
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         if (hdr & HDR_SUBTAG_MASK) != HDR_FLOAT {
             return Ok(None);
         }
-        let bits = tail.get(1).ok_or(ViewError::ProjectionRefused)?.0;
+        let bits = tail.get(1).ok_or_else(ViewError::projection_refused)?.0;
         let value = f64::from_bits(bits);
         if !value.is_finite() {
-            return Err(ViewError::ProjectionRefused);
+            return Err(ViewError::projection_refused());
         }
         Ok(Some(value))
     }
@@ -294,20 +444,23 @@ impl<'a> MapValueRef<'a> {
     /// Resolve an immediate atom without interning new atoms.
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if an atom index is absent from the VM table.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if an atom index is absent from the VM table.
     pub fn as_atom(&self) -> Result<Option<Atom>, ViewError> {
         let Some(id) = self.raw.as_atom() else {
             return Ok(None);
         };
-        let name = self.atoms.resolve(id).ok_or(ViewError::ProjectionRefused)?;
-        let atom = Atom::from_utf8(name.as_bytes()).map_err(|_| ViewError::ProjectionRefused)?;
+        let name = self
+            .atoms
+            .resolve(id)
+            .ok_or_else(ViewError::projection_refused)?;
+        let atom = Atom::from_utf8(name.as_bytes()).map_err(|_| ViewError::projection_refused())?;
         Ok(Some(atom))
     }
 
     /// Return the arity of a tuple, or `Ok(None)` for non-tuple values.
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a tuple pointer is invalid.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a tuple pointer is invalid.
     pub fn tuple_arity(&self) -> Result<Option<usize>, ViewError> {
         if self.raw.0 == EMPTY_TUPLE_RAW {
             return Ok(Some(0));
@@ -316,13 +469,13 @@ impl<'a> MapValueRef<'a> {
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_TUPLE)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         if (hdr & HDR_SUBTAG_MASK) != HDR_TUPLE {
-            return Err(ViewError::ProjectionRefused);
+            return Err(ViewError::projection_refused());
         }
         let arity = RawWord::header_payload(hdr);
         if tail.len() < 1 + arity {
-            return Err(ViewError::ProjectionRefused);
+            return Err(ViewError::projection_refused());
         }
         Ok(Some(arity))
     }
@@ -330,7 +483,7 @@ impl<'a> MapValueRef<'a> {
     /// Borrow 0-based element `index` of a tuple.
     ///
     /// # Errors
-    /// Returns [`ViewError::ProjectionRefused`] if a tuple pointer is invalid.
+    /// Returns [`ViewErrorKind::ProjectionRefused`] if a tuple pointer is invalid.
     pub fn with_tuple_element<R>(
         &self,
         index: usize,
@@ -343,12 +496,14 @@ impl<'a> MapValueRef<'a> {
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_TUPLE)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         if (hdr & HDR_SUBTAG_MASK) != HDR_TUPLE {
-            return Err(ViewError::ProjectionRefused);
+            return Err(ViewError::projection_refused());
         }
         let arity = RawWord::header_payload(hdr);
-        let elems = tail.get(1..1 + arity).ok_or(ViewError::ProjectionRefused)?;
+        let elems = tail
+            .get(1..1 + arity)
+            .ok_or_else(ViewError::projection_refused)?;
         let Some(&elem) = elems.get(index) else {
             return Ok(None);
         };
@@ -358,10 +513,10 @@ impl<'a> MapValueRef<'a> {
     /// Lend whole-byte binary bytes after enforcing `max_bytes` before any copy.
     ///
     /// Non-binary and partial-byte bitstrings return `Ok(None)`. Oversized whole-byte
-    /// binaries return `Err(ViewError::LimitExceeded)` before allocating.
+    /// binaries return `Err(ViewError::limit_exceeded())` before allocating.
     ///
     /// # Errors
-    /// Returns [`ViewError::LimitExceeded`], [`ViewError::AllocationRefused`], or [`ViewError::ProjectionRefused`].
+    /// Returns [`ViewErrorKind::LimitExceeded`], [`ViewErrorKind::AllocationRefused`], or [`ViewErrorKind::ProjectionRefused`].
     pub fn with_binary_bytes_bounded<R>(
         &self,
         max_bytes: usize,
@@ -371,33 +526,33 @@ impl<'a> MapValueRef<'a> {
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
             return Ok(None);
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         match hdr & HDR_SUBTAG_MASK {
             HDR_HEAP_BIN => {
                 let total = RawWord::header_payload(hdr);
                 let data_words = total.div_ceil(8);
                 let words = tail
                     .get(1..1 + data_words)
-                    .ok_or(ViewError::ProjectionRefused)?;
+                    .ok_or_else(ViewError::projection_refused)?;
                 if total > max_bytes {
-                    return Err(ViewError::LimitExceeded);
+                    return Err(ViewError::limit("binary_bytes", max_bytes));
                 }
                 lend_heap_bin_window(words, total, 0, total, read_fn).map(Some)
             }
             HDR_REFC_BIN => {
                 let total = RawWord::header_payload(hdr);
-                let bin_id = tail.get(1).ok_or(ViewError::ProjectionRefused)?.0 as u32;
+                let bin_id = tail.get(1).ok_or_else(ViewError::projection_refused)?.0 as u32;
                 let slice = self
                     .bins
                     .get_slice(bin_id, total)
-                    .ok_or(ViewError::ProjectionRefused)?;
+                    .ok_or_else(ViewError::projection_refused)?;
                 if total > max_bytes {
-                    return Err(ViewError::LimitExceeded);
+                    return Err(ViewError::limit("binary_bytes", max_bytes));
                 }
                 Ok(Some(read_fn(slice)))
             }
             HDR_SUB_BIN => {
-                let sub = tail.get(..4).ok_or(ViewError::ProjectionRefused)?;
+                let sub = tail.get(..4).ok_or_else(ViewError::projection_refused)?;
                 let (bit_len_rem, bit_off_rem) = RawWord::sub_bin_rem_bits(hdr);
                 if bit_len_rem != 0 {
                     return Ok(None);
@@ -409,10 +564,10 @@ impl<'a> MapValueRef<'a> {
                     .checked_mul(8)
                     .and_then(|b| b.checked_add(usize::from(bit_off_rem)))
                     .and_then(|b| b.checked_add(byte_len.checked_mul(8)?))
-                    .ok_or(ViewError::ProjectionRefused)?;
+                    .ok_or_else(ViewError::projection_refused)?;
                 let root = resolve_root_bin(&read, self.overflow, self.bins, orig, needed_bits)?;
                 if byte_len > max_bytes {
-                    return Err(ViewError::LimitExceeded);
+                    return Err(ViewError::limit("binary_bytes", max_bytes));
                 }
                 if bit_off_rem == 0 {
                     let end = byte_off + byte_len;
@@ -420,7 +575,7 @@ impl<'a> MapValueRef<'a> {
                         ResolvedRootBin::Slice(full) => {
                             let window = full
                                 .get(byte_off..end)
-                                .ok_or(ViewError::ProjectionRefused)?;
+                                .ok_or_else(ViewError::projection_refused)?;
                             Ok(Some(read_fn(window)))
                         }
                         ResolvedRootBin::HeapWords { words, total } => {
@@ -433,14 +588,16 @@ impl<'a> MapValueRef<'a> {
                     }
                     let mut out = Vec::new();
                     out.try_reserve(byte_len)
-                        .map_err(|_| ViewError::AllocationRefused)?;
+                        .map_err(|_| ViewError::allocation_refused())?;
                     let shift = bit_off_rem;
                     let rshift = 8 - shift;
-                    let mut prev = root.byte_at(byte_off).ok_or(ViewError::ProjectionRefused)?;
+                    let mut prev = root
+                        .byte_at(byte_off)
+                        .ok_or_else(ViewError::projection_refused)?;
                     for i in 0..byte_len {
                         let next = root
                             .byte_at(byte_off + i + 1)
-                            .ok_or(ViewError::ProjectionRefused)?;
+                            .ok_or_else(ViewError::projection_refused)?;
                         out.push((prev << shift) | (next >> rshift));
                         prev = next;
                     }
@@ -481,8 +638,8 @@ impl<'a> MapValueRef<'a> {
     /// Look up an atom key in a map, charging the admitted candidate cohort to `work`.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] if `self` is not a map, [`ViewError::LimitExceeded`] if `work` refuses
-    /// the cohort, or [`ViewError::ProjectionRefused`] if backing words are invalid.
+    /// Returns [`ViewErrorKind::InvalidField`] if `self` is not a map, [`ViewErrorKind::LimitExceeded`] if `work` refuses
+    /// the cohort, or [`ViewErrorKind::ProjectionRefused`] if backing words are invalid.
     pub fn with_atom_map_value_budgeted<R>(
         &self,
         key: &Atom,
@@ -491,37 +648,39 @@ impl<'a> MapValueRef<'a> {
     ) -> Result<Option<R>, ViewError> {
         let read = self.turn_read();
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         let sub = hdr & HDR_SUBTAG_MASK;
         if sub == HDR_FLATMAP {
             let arity = RawWord::header_payload(hdr);
             if arity > MAX_FLATMAP_ARITY {
-                return Err(ViewError::ProjectionRefused);
+                return Err(ViewError::projection_refused());
             }
             work.admit(arity)?;
             if arity == 0 {
                 return Ok(None);
             }
-            let kt = *tail.get(1).ok_or(ViewError::ProjectionRefused)?;
+            let kt = *tail.get(1).ok_or_else(ViewError::projection_refused)?;
             let ks_tail = object_tail_checked(&read, self.overflow, kt, TAG_TUPLE)?
-                .ok_or(ViewError::ProjectionRefused)?;
-            let kt_hdr = ks_tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+                .ok_or_else(ViewError::projection_refused)?;
+            let kt_hdr = ks_tail.first().ok_or_else(ViewError::projection_refused)?.0;
             if (kt_hdr & HDR_SUBTAG_MASK) != HDR_TUPLE || RawWord::header_payload(kt_hdr) != arity {
-                return Err(ViewError::ProjectionRefused);
+                return Err(ViewError::projection_refused());
             }
             let keys = ks_tail
                 .get(1..1 + arity)
-                .ok_or(ViewError::ProjectionRefused)?;
-            let vals = tail.get(2..2 + arity).ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
+            let vals = tail
+                .get(2..2 + arity)
+                .ok_or_else(ViewError::projection_refused)?;
             let Some(atom_id) = lookup_atom_existing(self.atoms, key.as_str()) else {
                 return Ok(None);
             };
             let Some(idx) = find_atom_key_fast(keys, RawWord::atom(atom_id)) else {
                 return Ok(None);
             };
-            let val = *vals.get(idx).ok_or(ViewError::ProjectionRefused)?;
+            let val = *vals.get(idx).ok_or_else(ViewError::projection_refused)?;
             Ok(Some(read_fn(self.child(val))))
         } else if sub == HDR_HAMT_NODE {
             let Some(atom_id) = lookup_atom_existing(self.atoms, key.as_str()) else {
@@ -537,15 +696,15 @@ impl<'a> MapValueRef<'a> {
             )?;
             Ok(val.map(|w| read_fn(self.child(w))))
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 
     /// Look up a UTF-8/binary key in a map, charging the admitted candidate cohort to `work`.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] if `self` is not a map, [`ViewError::LimitExceeded`] if `work` refuses
-    /// the cohort, or [`ViewError::ProjectionRefused`] if backing words are invalid.
+    /// Returns [`ViewErrorKind::InvalidField`] if `self` is not a map, [`ViewErrorKind::LimitExceeded`] if `work` refuses
+    /// the cohort, or [`ViewErrorKind::ProjectionRefused`] if backing words are invalid.
     pub fn with_binary_map_value_budgeted<R>(
         &self,
         needle: &[u8],
@@ -554,30 +713,32 @@ impl<'a> MapValueRef<'a> {
     ) -> Result<Option<R>, ViewError> {
         let read = self.turn_read();
         let Some(tail) = object_tail_checked(&read, self.overflow, self.raw, TAG_BOXED)? else {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         };
-        let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
         let sub = hdr & HDR_SUBTAG_MASK;
         if sub == HDR_FLATMAP {
             let arity = RawWord::header_payload(hdr);
             if arity > MAX_FLATMAP_ARITY {
-                return Err(ViewError::ProjectionRefused);
+                return Err(ViewError::projection_refused());
             }
             work.admit(arity)?;
             if arity == 0 {
                 return Ok(None);
             }
-            let kt = *tail.get(1).ok_or(ViewError::ProjectionRefused)?;
+            let kt = *tail.get(1).ok_or_else(ViewError::projection_refused)?;
             let ks_tail = object_tail_checked(&read, self.overflow, kt, TAG_TUPLE)?
-                .ok_or(ViewError::ProjectionRefused)?;
-            let kt_hdr = ks_tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+                .ok_or_else(ViewError::projection_refused)?;
+            let kt_hdr = ks_tail.first().ok_or_else(ViewError::projection_refused)?.0;
             if (kt_hdr & HDR_SUBTAG_MASK) != HDR_TUPLE || RawWord::header_payload(kt_hdr) != arity {
-                return Err(ViewError::ProjectionRefused);
+                return Err(ViewError::projection_refused());
             }
             let keys = ks_tail
                 .get(1..1 + arity)
-                .ok_or(ViewError::ProjectionRefused)?;
-            let vals = tail.get(2..2 + arity).ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
+            let vals = tail
+                .get(2..2 + arity)
+                .ok_or_else(ViewError::projection_refused)?;
             for (&k_raw, &v_raw) in keys.iter().zip(vals.iter()) {
                 if binary_key_eq(&read, self.overflow, self.bins, k_raw, needle)? {
                     return Ok(Some(read_fn(self.child(v_raw))));
@@ -595,7 +756,7 @@ impl<'a> MapValueRef<'a> {
             )?;
             Ok(val.map(|w| read_fn(self.child(w))))
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 }
@@ -641,12 +802,12 @@ impl<'call> Payload<'call> {
     /// Reject non-map payloads, including records with only optional fields.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for non-map input or [`ViewError::ProjectionRefused`] for an invalid source.
+    /// Returns [`ViewErrorKind::InvalidField`] for non-map input or [`ViewErrorKind::ProjectionRefused`] for an invalid source.
     pub fn ensure_map(self) -> Result<(), ViewError> {
         if self.value.is_map()? {
             Ok(())
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
 
@@ -662,7 +823,7 @@ impl<'call> Payload<'call> {
     /// Decode one required string-keyed browser parameter as UTF-8 text.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] if missing or non-string, or a typed projection refusal.
+    /// Returns [`ViewErrorKind::InvalidField`] if missing or non-string, or a typed projection refusal.
     pub fn get_str(self, key: &str) -> Result<String, ViewError> {
         self.get::<String>(key)
     }
@@ -701,10 +862,11 @@ impl<'call> Payload<'call> {
         b: &ProjectionBudget,
     ) -> Result<T, ViewError> {
         b.nodes(1)?;
-        let key_atom = Atom::try_from(key).map_err(|_| ViewError::InvalidField)?;
+        let key_atom = Atom::try_from(key).map_err(|_| ViewError::invalid_field())?;
         self.value
             .with_atom_map_value_budgeted(&key_atom, &b.lookups, |v| T::read(v, b))?
             .unwrap_or_else(T::missing)
+            .map_err(|err| err.with_field(key))
     }
 
     pub(crate) fn changed(self, key: &'static str) -> Result<bool, ViewError> {
@@ -721,7 +883,7 @@ impl<'call> Payload<'call> {
                     return Ok(None);
                 }
                 if !changes.is_map()? {
-                    return Err(ViewError::InvalidField);
+                    return Err(ViewError::invalid_field());
                 }
                 b.nodes(1)?;
                 changes
@@ -773,11 +935,15 @@ impl<'call> Payload<'call> {
 }
 
 /// Typed socket assigns. Derive for named records; socket state remains in BEAM.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a LiveView assigns record",
+    label = "derive `dreamvm_liveview::Assigns` on a named-field struct"
+)]
 pub trait Assigns: Field + 'static {
     /// Decode declared top-level fields while borrowing the original socket map.
     ///
     /// # Errors
-    /// Returns [`ViewError::UnknownEvent`] for an unknown event tag, or a bounded field/shape/source error.
+    /// Returns a bounded field, shape, or source error.
     fn decode(payload: Payload<'_>, budget: &ProjectionBudget) -> Result<Self, ViewError>;
 
     /// Encode explicit fields. Optional removal always writes the nil atom.
@@ -794,10 +960,13 @@ pub trait Assigns: Field + 'static {
 /// Typed client event names and bounded string-keyed payload fields.
 /// The derive also implements [`Field`] for ordinary tagged server messages.
 pub trait LiveEvent: Field {
+    /// Browser event names accepted by this type.
+    const EVENT_NAMES: &'static [&'static str] = &[];
+
     /// Decode a client event; unknown tags are distinct from malformed payloads.
     ///
     /// # Errors
-    /// Returns [`ViewError::UnknownEvent`] for an unknown event tag, or a bounded field/shape/source error.
+    /// Returns [`ViewErrorKind::UnknownEvent`] for an unknown event tag, or a bounded field/shape/source error.
     fn decode(
         name: &str,
         payload: Payload<'_>,
@@ -808,13 +977,52 @@ pub trait LiveEvent: Field {
 /// Common authoring imports.
 pub mod prelude {
     pub use crate::{
-        Assigns, AttributeHref, AttributeNumber, AttributeText, Component, ComponentAssigns,
-        Dynamic, EventOutcome, ExternalUrl, Field, FlashOp, HostAssign, Href, InternalRoute,
-        KeyedRows, Limits, LiveEvent, LiveStream, LiveView, LiveViewError, MountCtx, Never,
-        NoEvent, NoInfo, Payload, ProjectionBudget, RowKey, StreamInsert, StreamKey, StreamRow,
-        SvgNumber, SvgPath, Template, Translate, Value, ViewBox, ViewCtx, ViewEffects, ViewError,
-        ViewReady, ViewStep, heex, heex_svg, register_live_view,
+        Assigns, AttributeHref, AttributeNumber, AttributeText, ClassList, Component,
+        ComponentAssigns, Dynamic, EventOutcome, ExternalUrl, Field, FlashOp, HostAssign, Href,
+        InputType, InternalRoute, KeyedRows, Limits, LiveEvent, LiveStream, LiveView,
+        LiveViewError, MountCtx, Never, NoEvent, NoInfo, Payload, ProjectionBudget, RowKey,
+        SafeFragment, StreamInsert, StreamKey, StreamRow, SvgFragment, SvgNumber, SvgPath, Target,
+        Template, Translate, Value, ViewBox, ViewCtx, ViewEffects, ViewError, ViewErrorKind,
+        ViewReady, ViewStep, heex, heex_svg, payload, register_live_view,
     };
+}
+
+/// Build a heterogeneous event payload for [`ViewReady::reply`] or
+/// [`ViewReady::push_event`]. Values are evaluated once, in source order.
+/// Borrowed strings are copied after admission. The last duplicate key wins.
+#[macro_export]
+macro_rules! payload {
+    () => {
+        $crate::__private::PayloadEntries([] as [(&str, $crate::__private::PayloadValue<'_>); 0])
+    };
+    ($($key:expr => $value:expr),+ $(,)?) => {
+        $crate::__private::PayloadEntries([$(($key, $crate::__private::PayloadValue::from($value))),+])
+    };
+}
+
+/// Phoenix PubSub helpers that run on the LiveView's own process.
+pub mod pubsub {
+    use crate::ViewCtx;
+    use dreamvm::imports::{ImportError, beam_module};
+    use dreamvm::prelude::Atom;
+
+    #[beam_module("Elixir.Phoenix.PubSub")]
+    mod phoenix {
+        #[import(process)]
+        pub fn subscribe(pubsub: Atom, topic: String) -> Atom;
+    }
+
+    /// Subscribe this LiveView to a topic on the named PubSub server.
+    ///
+    /// # Errors
+    /// Returns an import error if the call fails.
+    pub async fn subscribe(
+        ctx: &mut ViewCtx<'_>,
+        pubsub: Atom,
+        topic: String,
+    ) -> Result<Atom, ImportError> {
+        phoenix::subscribe(ctx, pubsub, topic).await
+    }
 }
 
 /// Publish immutable compiled callbacks; this table retains no view state.
@@ -857,6 +1065,18 @@ macro_rules! __register_view_name {
 
 #[doc(hidden)]
 pub mod __private {
+    pub mod beam_codec {
+        pub use dreamvm::__private::{CachedAtomKey, FlatMapFieldCache};
+        pub use dreamvm::codec::raw::{BrandWord, RawWord, TermSink, TurnDecoder};
+        pub use dreamvm::codec::{Decode, DecodeError, Encode, EncodeError};
+        pub use dreamvm::prelude::Atom;
+
+        pub const INVALID_TAGGED_RECORD: DecodeError = DecodeError::WrongType {
+            expected: "declared LiveView enum variant",
+            actual: "unexpected tag or payload shape",
+        };
+    }
+
     pub use crate::dispatch::Registration;
     pub use crate::field::{
         enum_field, enum_record, enum_tag, enum_unit, read_atom_field, read_named_field,
@@ -871,6 +1091,7 @@ pub mod __private {
         ContentContext, Slot, StreamKey, StreamRows, StreamSlot, project_slot, render_content,
         render_text, stream_slot,
     };
+    pub use crate::view::{BorrowedPayload, IntoEventPayload, PayloadEntries, PayloadValue};
     pub use dreamvm::__private::core_bif::dev_abi::{DevLiveViewSpec, HostStaticLiveViewName};
 }
 
@@ -911,14 +1132,14 @@ fn object_tail_checked<'a, 'turn>(
         read.space_slice(raw.0)
             .get((raw.0 >> 5) as usize..)
             .map(Some)
-            .ok_or(ViewError::ProjectionRefused)
+            .ok_or_else(ViewError::projection_refused)
     } else if let Some((orig_tag, idx)) = raw.as_overflow_ref() {
         core::hint::cold_path();
         if orig_tag == expected_ptr_tag {
             overflow
                 .get(idx..)
                 .map(Some)
-                .ok_or(ViewError::ProjectionRefused)
+                .ok_or_else(ViewError::projection_refused)
         } else {
             Ok(None)
         }
@@ -939,17 +1160,21 @@ fn lend_heap_bin_window<R>(
         for (dst_chunk, w) in buf.as_chunks_mut::<8>().0.iter_mut().zip(words.iter()) {
             *dst_chunk = w.0.to_le_bytes();
         }
-        let window = buf.get(start..end).ok_or(ViewError::ProjectionRefused)?;
+        let window = buf
+            .get(start..end)
+            .ok_or_else(ViewError::projection_refused)?;
         Ok(read_fn(window))
     } else {
-        let byte_len = end.checked_sub(start).ok_or(ViewError::ProjectionRefused)?;
+        let byte_len = end
+            .checked_sub(start)
+            .ok_or_else(ViewError::projection_refused)?;
         let mut out = Vec::new();
         out.try_reserve(byte_len)
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         for i in start..end {
             let w = words
                 .get(i / 8)
-                .ok_or(ViewError::ProjectionRefused)?
+                .ok_or_else(ViewError::projection_refused)?
                 .0
                 .to_le_bytes();
             out.push(w[i % 8]);
@@ -988,37 +1213,43 @@ fn resolve_root_bin<'a>(
     needed_bits: usize,
 ) -> Result<ResolvedRootBin<'a>, ViewError> {
     let orig_tail = object_tail_checked(read, overflow, orig, TAG_BOXED)?
-        .ok_or(ViewError::ProjectionRefused)?;
-    let orig_hdr = orig_tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+        .ok_or_else(ViewError::projection_refused)?;
+    let orig_hdr = orig_tail
+        .first()
+        .ok_or_else(ViewError::projection_refused)?
+        .0;
     let orig_total = match orig_hdr & HDR_SUBTAG_MASK {
         HDR_HEAP_BIN | HDR_REFC_BIN => RawWord::header_payload(orig_hdr),
-        _ => return Err(ViewError::ProjectionRefused),
+        _ => return Err(ViewError::projection_refused()),
     };
     let orig_bits = orig_total
         .checked_mul(8)
-        .ok_or(ViewError::ProjectionRefused)?;
+        .ok_or_else(ViewError::projection_refused)?;
     if needed_bits > orig_bits {
-        return Err(ViewError::ProjectionRefused);
+        return Err(ViewError::projection_refused());
     }
     match orig_hdr & HDR_SUBTAG_MASK {
         HDR_REFC_BIN => {
-            let bin_id = orig_tail.get(1).ok_or(ViewError::ProjectionRefused)?.0 as u32;
+            let bin_id = orig_tail
+                .get(1)
+                .ok_or_else(ViewError::projection_refused)?
+                .0 as u32;
             let full = bins
                 .get_slice(bin_id, orig_total)
-                .ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
             Ok(ResolvedRootBin::Slice(full))
         }
         HDR_HEAP_BIN => {
             let data_words = orig_total.div_ceil(8);
             let words = orig_tail
                 .get(1..1 + data_words)
-                .ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
             Ok(ResolvedRootBin::HeapWords {
                 words,
                 total: orig_total,
             })
         }
-        _ => Err(ViewError::ProjectionRefused),
+        _ => Err(ViewError::projection_refused()),
     }
 }
 
@@ -1033,7 +1264,7 @@ fn binary_key_eq<'a>(
     let Some(tail) = object_tail_checked(read, overflow, raw, TAG_BOXED)? else {
         return Ok(false);
     };
-    let hdr = tail.first().ok_or(ViewError::ProjectionRefused)?.0;
+    let hdr = tail.first().ok_or_else(ViewError::projection_refused)?.0;
     match hdr & HDR_SUBTAG_MASK {
         HDR_HEAP_BIN => {
             let total = RawWord::header_payload(hdr);
@@ -1043,7 +1274,7 @@ fn binary_key_eq<'a>(
             let data_words = total.div_ceil(8);
             let words = tail
                 .get(1..1 + data_words)
-                .ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
             lend_heap_bin_window(words, total, 0, total, |s| s == needle)
         }
         HDR_REFC_BIN => {
@@ -1051,14 +1282,14 @@ fn binary_key_eq<'a>(
             if total != needle.len() {
                 return Ok(false);
             }
-            let bin_id = tail.get(1).ok_or(ViewError::ProjectionRefused)?.0 as u32;
+            let bin_id = tail.get(1).ok_or_else(ViewError::projection_refused)?.0 as u32;
             let slice = bins
                 .get_slice(bin_id, total)
-                .ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
             Ok(slice == needle)
         }
         HDR_SUB_BIN => {
-            let sub = tail.get(..4).ok_or(ViewError::ProjectionRefused)?;
+            let sub = tail.get(..4).ok_or_else(ViewError::projection_refused)?;
             let (bit_len_rem, bit_off_rem) = RawWord::sub_bin_rem_bits(hdr);
             if bit_len_rem != 0 || sub[3].0 as usize != needle.len() {
                 return Ok(false);
@@ -1069,7 +1300,7 @@ fn binary_key_eq<'a>(
                 .checked_mul(8)
                 .and_then(|b| b.checked_add(usize::from(bit_off_rem)))
                 .and_then(|b| b.checked_add(byte_len.checked_mul(8)?))
-                .ok_or(ViewError::ProjectionRefused)?;
+                .ok_or_else(ViewError::projection_refused)?;
             let root = resolve_root_bin(read, overflow, bins, sub[1], needed_bits)?;
             if bit_off_rem == 0 {
                 let end = byte_off + byte_len;
@@ -1077,7 +1308,7 @@ fn binary_key_eq<'a>(
                     ResolvedRootBin::Slice(full) => {
                         let window = full
                             .get(byte_off..end)
-                            .ok_or(ViewError::ProjectionRefused)?;
+                            .ok_or_else(ViewError::projection_refused)?;
                         Ok(window == needle)
                     }
                     ResolvedRootBin::HeapWords { words, total } => {
@@ -1090,11 +1321,13 @@ fn binary_key_eq<'a>(
                 }
                 let shift = bit_off_rem;
                 let rshift = 8 - shift;
-                let mut prev = root.byte_at(byte_off).ok_or(ViewError::ProjectionRefused)?;
+                let mut prev = root
+                    .byte_at(byte_off)
+                    .ok_or_else(ViewError::projection_refused)?;
                 for (i, &expected) in needle.iter().enumerate() {
                     let next = root
                         .byte_at(byte_off + i + 1)
-                        .ok_or(ViewError::ProjectionRefused)?;
+                        .ok_or_else(ViewError::projection_refused)?;
                     let actual = (prev << shift) | (next >> rshift);
                     if actual != expected {
                         return Ok(false);
@@ -1123,8 +1356,8 @@ fn hamt_lookup_atom_budgeted<'a>(
     let mut shift = 0u32;
     loop {
         let tail = object_tail_checked(read, overflow, node, TAG_BOXED)?
-            .ok_or(ViewError::ProjectionRefused)?;
-        match decode_hamt_node(tail).ok_or(ViewError::ProjectionRefused)? {
+            .ok_or_else(ViewError::projection_refused)?;
+        match decode_hamt_node(tail).ok_or_else(ViewError::projection_refused)? {
             HamtNodeView::Collision {
                 pair_cnt,
                 inline_kvs,
@@ -1148,7 +1381,7 @@ fn hamt_lookup_atom_budgeted<'a>(
                 // 13 five-bit levels (shift = 0, 5, ..., 60) consume all 64 hash bits;
                 // only a `Collision` node is valid once `shift >= 65`.
                 if shift >= 65 {
-                    return Err(ViewError::ProjectionRefused);
+                    return Err(ViewError::projection_refused());
                 }
                 let bit = 1u32 << ((hash >> shift) & 31);
                 if (datamap & bit) != 0 {
@@ -1156,7 +1389,7 @@ fn hamt_lookup_atom_budgeted<'a>(
                     let slot = (datamap & (bit - 1)).count_ones() as usize;
                     let pair = inline_kvs
                         .get(2 * slot..2 * slot + 2)
-                        .ok_or(ViewError::ProjectionRefused)?;
+                        .ok_or_else(ViewError::projection_refused)?;
                     return Ok((pair[0] == target_key).then_some(pair[1]));
                 }
                 if (nodemap & bit) == 0 {
@@ -1166,7 +1399,7 @@ fn hamt_lookup_atom_budgeted<'a>(
                 let node_slot = (nodemap & (bit - 1)).count_ones() as usize;
                 node = *subnodes
                     .get(node_slot)
-                    .ok_or(ViewError::ProjectionRefused)?;
+                    .ok_or_else(ViewError::projection_refused)?;
                 shift += 5;
             }
         }
@@ -1187,8 +1420,8 @@ fn hamt_lookup_binary_budgeted<'a>(
     let mut shift = 0u32;
     loop {
         let tail = object_tail_checked(read, overflow, node, TAG_BOXED)?
-            .ok_or(ViewError::ProjectionRefused)?;
-        match decode_hamt_node(tail).ok_or(ViewError::ProjectionRefused)? {
+            .ok_or_else(ViewError::projection_refused)?;
+        match decode_hamt_node(tail).ok_or_else(ViewError::projection_refused)? {
             HamtNodeView::Collision {
                 pair_cnt,
                 inline_kvs,
@@ -1212,7 +1445,7 @@ fn hamt_lookup_binary_budgeted<'a>(
                 // 13 five-bit levels (shift = 0, 5, ..., 60) consume all 64 hash bits;
                 // only a `Collision` node is valid once `shift >= 65`.
                 if shift >= 65 {
-                    return Err(ViewError::ProjectionRefused);
+                    return Err(ViewError::projection_refused());
                 }
                 let bit = 1u32 << ((hash >> shift) & 31);
                 if (datamap & bit) != 0 {
@@ -1220,7 +1453,7 @@ fn hamt_lookup_binary_budgeted<'a>(
                     let slot = (datamap & (bit - 1)).count_ones() as usize;
                     let pair = inline_kvs
                         .get(2 * slot..2 * slot + 2)
-                        .ok_or(ViewError::ProjectionRefused)?;
+                        .ok_or_else(ViewError::projection_refused)?;
                     return Ok(if binary_key_eq(read, overflow, bins, pair[0], needle)? {
                         Some(pair[1])
                     } else {
@@ -1234,7 +1467,7 @@ fn hamt_lookup_binary_budgeted<'a>(
                 let node_slot = (nodemap & (bit - 1)).count_ones() as usize;
                 node = *subnodes
                     .get(node_slot)
-                    .ok_or(ViewError::ProjectionRefused)?;
+                    .ok_or_else(ViewError::projection_refused)?;
                 shift += 5;
             }
         }
@@ -1336,14 +1569,14 @@ mod unit_tests {
         let read_atom = TurnRead::new([&atom_heap, &[], &[], &[]], &bins);
         assert_eq!(
             hamt_lookup_atom_budgeted(&read_atom, &[], atom_root, target_atom, &work),
-            Err(ViewError::ProjectionRefused)
+            Err(ViewError::projection_refused())
         );
 
         let (bin_heap, bin_root) = build_deep_hamt(bin_hash);
         let read_bin = TurnRead::new([&bin_heap, &[], &[], &[]], &bins);
         assert_eq!(
             hamt_lookup_binary_budgeted(&read_bin, &[], &bins, bin_root, b"loop_key", &work),
-            Err(ViewError::ProjectionRefused)
+            Err(ViewError::projection_refused())
         );
     }
 
@@ -1384,14 +1617,14 @@ mod unit_tests {
         let read_atom = TurnRead::new([&atom_heap, &[], &[], &[]], &bins);
         assert_eq!(
             hamt_lookup_atom_budgeted(&read_atom, &[], atom_root, target_atom, &work),
-            Err(ViewError::ProjectionRefused)
+            Err(ViewError::projection_refused())
         );
 
         let (bin_heap, bin_root) = build_shift65_champ(bin_hash);
         let read_bin = TurnRead::new([&bin_heap, &[], &[], &[]], &bins);
         assert_eq!(
             hamt_lookup_binary_budgeted(&read_bin, &[], &bins, bin_root, b"shift65_key", &work),
-            Err(ViewError::ProjectionRefused)
+            Err(ViewError::projection_refused())
         );
     }
 
@@ -1408,10 +1641,11 @@ mod unit_tests {
             root: false,
             stream_id_slot: None,
             slots: &[],
+            static_events: &[],
         };
         assert_eq!(
             malformed.render_html(&Empty { x: 1 }, &ProjectionBudget::default()),
-            Err(ViewError::InvalidContext)
+            Err(ViewError::invalid_context())
         );
     }
 }

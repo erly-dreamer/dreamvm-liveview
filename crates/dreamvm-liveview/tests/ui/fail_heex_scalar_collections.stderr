@@ -1,0 +1,47 @@
+error[E0277]: `Option<String>` cannot be interpolated into a `{@slot}`
+ --> tests/ui/fail_heex_scalar_collections.rs:9:13
+  |
+9 |     let _ = heex!(Page, "<p>{@optional}</p>");
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `RenderField` is not implemented for `Option<String>`
+  |
+  = note: optional values and lists (such as `Option<String>` and `Vec<String>`) need an explicit rendering choice
+  = note: choose a scalar fallback before rendering, or use `Component<A>` and `KeyedRows<A>` for structure
+help: the following other types implement trait `RenderField`
+ --> src/render.rs
+  |
+  | impl<A: ComponentAssigns> RenderField for Option<Component<A>> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<dreamvm_liveview::Component<A>>`
+...
+  | impl<A: ComponentAssigns> RenderField for Option<KeyedRows<A>> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<KeyedRows<A>>`
+note: required by a bound in `dreamvm_liveview::__private::stream_slot`
+ --> src/render.rs
+  |
+  | pub const fn stream_slot<A, F: RenderField>(
+  |                                ^^^^^^^^^^^ required by this bound in `stream_slot`
+  = note: this error originates in the macro `heex` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<String>` cannot be interpolated into a `{@slot}`
+  --> tests/ui/fail_heex_scalar_collections.rs:10:13
+   |
+10 |     let _ = heex!(Page, "<p>{@list}</p>");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `RenderField` is not implemented for `Vec<String>`
+   |
+   = note: optional values and lists (such as `Option<String>` and `Vec<String>`) need an explicit rendering choice
+   = note: choose a scalar fallback before rendering, or use `Component<A>` and `KeyedRows<A>` for structure
+   = help: the following other types implement trait `RenderField`:
+             KeyedRows<A>
+             LiveStream<R>
+             Option<KeyedRows<A>>
+             Option<dreamvm_liveview::Component<A>>
+             SafeFragment
+             String
+             bool
+             dreamvm_liveview::Component<A>
+           and $N others
+note: required by a bound in `dreamvm_liveview::__private::stream_slot`
+  --> src/render.rs
+   |
+   | pub const fn stream_slot<A, F: RenderField>(
+   |                                ^^^^^^^^^^^ required by this bound in `stream_slot`
+   = note: this error originates in the macro `heex` (in Nightly builds, run with -Z macro-backtrace for more info)

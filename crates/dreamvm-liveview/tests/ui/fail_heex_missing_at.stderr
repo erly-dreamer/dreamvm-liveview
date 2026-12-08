@@ -1,0 +1,11 @@
+error: add @ to interpolate an assigns field: {@label} at line 1, column 4
+ --> tests/ui/fail_heex_missing_at.rs:6:25
+  |
+6 |     let _ = heex!(Page, "<p>{label}</p>");
+  |                         ^^^^^^^^^^^^^^^^
+
+error: add @ to interpolate an assigns field: {@label} at line 1, column 7
+ --> tests/ui/fail_heex_missing_at.rs:7:29
+  |
+7 |     let _ = heex_svg!(Page, "<text>{self.label}</text>");
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^

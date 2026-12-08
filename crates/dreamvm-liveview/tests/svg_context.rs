@@ -71,7 +71,7 @@ fn compiled_slots_enforce_context_through_components_options_and_rows() {
     for slot in bad.slots() {
         assert!(matches!(
             (slot.render)(&a, &ProjectionBudget::default()),
-            Err(ViewError::InvalidContext)
+            Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::InvalidContext
         ));
     }
     let absent = Composition {
@@ -88,7 +88,7 @@ fn compiled_slots_enforce_context_through_components_options_and_rows() {
     for index in [1, 3] {
         assert!(matches!(
             (bad.slots()[index].render)(&absent, &ProjectionBudget::default()),
-            Err(ViewError::InvalidContext)
+            Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::InvalidContext
         ));
     }
     // A fragment containing only a slot still inherits SVG at its outer edge.
@@ -123,7 +123,7 @@ fn opaque_forwarded_content_and_scalar_text_keep_the_same_boundary_and_budget() 
     };
     assert!(matches!(
         render_text(&value, &ProjectionBudget::default()),
-        Err(ViewError::InvalidContext)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::InvalidContext
     ));
     assert!(matches!(
         render_content(
@@ -131,13 +131,13 @@ fn opaque_forwarded_content_and_scalar_text_keep_the_same_boundary_and_budget() 
             ContentContext::TextOnly,
             &ProjectionBudget::default()
         ),
-        Err(ViewError::InvalidContext)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::InvalidContext
     ));
     render_content(&value, ContentContext::Svg, &ProjectionBudget::default()).unwrap();
     let present = Some(Component::new(svg()));
     assert!(matches!(
         render_text(&present, &ProjectionBudget::default()),
-        Err(ViewError::InvalidContext)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::InvalidContext
     ));
     render_content(&present, ContentContext::Svg, &ProjectionBudget::default()).unwrap();
     for context in [
@@ -159,7 +159,7 @@ fn opaque_forwarded_content_and_scalar_text_keep_the_same_boundary_and_budget() 
     let rows = KeyedRows::new(vec![(1.into(), svg()), (2.into(), svg())]).unwrap();
     assert!(matches!(
         render_content(&rows, ContentContext::Svg, &budget),
-        Err(ViewError::LimitExceeded)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::LimitExceeded
     ));
 }
 

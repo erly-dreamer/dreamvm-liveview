@@ -1,7 +1,7 @@
 //! Typed stream operations through the linked LiveView BIFs.
 #![forbid(unsafe_code)]
 
-use dreamvm::imports::beam_module;
+use dreamvm::imports::{ImportError, beam_module};
 use dreamvm::prelude::*;
 use dreamvm_liveview::prelude::*;
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ impl StreamRow for Message {
     const TEMPLATE: &'static Template<Self> = heex!(Self, "<li id={@stream_dom_id}>{@body}</li>");
 }
 
-#[derive(Assigns)]
+#[derive(Assigns, Debug)]
 struct Chat {
     messages: LiveStream<Message>,
     r#type: LiveStream<Message>,
@@ -43,23 +43,42 @@ impl LiveView for ChatView {
         )
     }
 
+    fn limits() -> Limits {
+        Limits {
+            rows: 1,
+            bytes: 512,
+            ..Limits::default()
+        }
+    }
+
     fn mount(
+        params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: Payload<'_>,
-        _: &MountCtx<'_>,
+        ctx: &MountCtx<'_>,
     ) -> Result<ViewStep<Chat>, ViewError> {
+        let over = params.get::<Option<String>>("over")?;
+        assert_eq!(ctx.budget().row_limit(), 1);
+        let row = || Message {
+            body: "<hello>".into(),
+        };
+        let mut rows = vec![("msg-1", row())];
+        if over.is_some() {
+            rows.push(("msg-2", row()));
+            let err = ctx
+                .view_ready(chat())
+                .stream(
+                    Chat::MESSAGES,
+                    rows.iter().map(|(id, _)| (*id, row())),
+                    StreamInsert::default(),
+                )
+                .unwrap_err();
+            assert_eq!(err, ViewError::limit("rows", 1));
+        }
+        // The output phase must enforce the view's limits even for a
+        // standalone builder that staged effects under the host defaults.
         Ok(ViewReady::new(chat())
-            .stream(
-                Chat::MESSAGES,
-                [(
-                    "msg-1",
-                    Message {
-                        body: "<hello>".into(),
-                    },
-                )],
-                StreamInsert::default(),
-            )?
+            .stream(Chat::MESSAGES, rows, StreamInsert::default())?
             .into())
     }
 
@@ -194,6 +213,29 @@ fn ready_and_paired_dynamics_keep_each_streams_identity() {
 }
 
 #[test]
+fn view_limits_bound_stream_staging_and_publication() {
+    let vm = Vm::start_blocking(VmConfig::new()).unwrap();
+    let result = view::mount_blocking(
+        vm.node(),
+        ChatView::NAME.into(),
+        HashMap::from([("over".into(), "true".into())]),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        true,
+        Duration::from_secs(5),
+    );
+    let Err(ImportError::Raised(exception)) = result else {
+        panic!("oversized stream operation must fail before publication");
+    };
+    assert_eq!(
+        exception.reason.decode::<Atom>().unwrap(),
+        atom("system_limit")
+    );
+    assert_eq!(vm.stop_blocking(), ShutdownOutcome::Drained);
+}
+
+#[test]
 fn html_writes_empty_streams_and_rejects_nested_streams() {
     let budget = ProjectionBudget::default();
     assert_eq!(
@@ -213,7 +255,7 @@ fn html_writes_empty_streams_and_rejects_nested_streams() {
             },
             &budget
         ),
-        Err(ViewError::InvalidContext),
+        Err(ViewError::invalid_context()),
     );
 }
 
@@ -239,7 +281,7 @@ fn stream_dom_id_rejects_empty_oversized_whitespace_and_controls() {
                 },
                 StreamInsert::default(),
             ),
-            Err(ViewError::InvalidField),
+            Err(ViewError::invalid_field()),
         );
     }
     for invalid in [
@@ -251,7 +293,7 @@ fn stream_dom_id_rejects_empty_oversized_whitespace_and_controls() {
     ] {
         assert_eq!(
             effects.stream_clear(StreamKey::<Message>::new(invalid)),
-            Err(ViewError::InvalidField),
+            Err(ViewError::invalid_field()),
         );
     }
 }

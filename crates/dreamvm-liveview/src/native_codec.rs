@@ -251,7 +251,7 @@ text_codec!(
 text_codec!(
     SvgNumber,
     None,
-    |s: &str| SvgNumber::new(s.parse().map_err(|_| crate::ViewError::InvalidField)?),
+    |s: &str| SvgNumber::new(s.parse().map_err(|_| crate::ViewError::invalid_field())?),
     "validated SVG number"
 );
 text_codec!(

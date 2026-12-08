@@ -191,7 +191,7 @@ fn duplicate_keys_and_escaped_output_bounds_fail_before_publication() {
             (RowKey::from("same"), row(1)),
             (RowKey::from("same"), row(2))
         ]),
-        Err(ViewError::DuplicateKey)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::DuplicateKey
     ));
     let huge = Row {
         label: "\"".repeat(65_536),
@@ -200,7 +200,7 @@ fn duplicate_keys_and_escaped_output_bounds_fail_before_publication() {
     let template = heex!(Row, "<p>{@label}</p>");
     assert!(matches!(
         (template.slots()[0].render)(&huge, &ProjectionBudget::default()),
-        Err(ViewError::LimitExceeded)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::LimitExceeded
     ));
     let b = ProjectionBudget::new(Limits {
         bytes: 12,
@@ -220,6 +220,6 @@ fn duplicate_keys_and_escaped_output_bounds_fail_before_publication() {
     ));
     assert!(matches!(
         (template.slots()[0].render)(&small, &b),
-        Err(ViewError::LimitExceeded)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::LimitExceeded
     ));
 }

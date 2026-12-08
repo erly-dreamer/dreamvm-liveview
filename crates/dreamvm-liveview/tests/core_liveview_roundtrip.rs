@@ -1329,8 +1329,8 @@ impl LiveView for StaticAndBoundaryView {
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         match event {
             StaticEvent::Ping => Ok(ViewReady::new(assigns)),
-            StaticEvent::LimitFail => Err(ViewError::LimitExceeded.into()),
-            StaticEvent::AllocFail => Err(ViewError::AllocationRefused.into()),
+            StaticEvent::LimitFail => Err(ViewError::limit_exceeded().into()),
+            StaticEvent::AllocFail => Err(ViewError::allocation_refused().into()),
         }
     }
 }
@@ -1658,7 +1658,7 @@ fn sub_bin_shifted_projection_oob_key_refusal_and_scoped_row_cap() {
         let kv = read_flatmap_atom_keys_and_vals(&owner, &atoms, tup[2]);
         assert_eq!(
             decode_utf8_from_owner(&owner, kv_value(&kv, "text")),
-            ViewError::ProjectionRefused.to_string(),
+            ViewError::projection_refused().to_string(),
             "aligned OOB sub_bin key (backing_len={backing_len}) must report ProjectionRefused"
         );
     }
@@ -1713,7 +1713,7 @@ fn sub_bin_shifted_projection_oob_key_refusal_and_scoped_row_cap() {
     let kv = read_flatmap_atom_keys_and_vals(&owner, &atoms, tup[2]);
     assert_eq!(
         decode_utf8_from_owner(&owner, kv_value(&kv, "text")),
-        ViewError::LimitExceeded.to_string(),
+        ViewError::limit_exceeded().to_string(),
         "KeyedRows::read must stop at 1024 before decoding malformed row 1026"
     );
 }

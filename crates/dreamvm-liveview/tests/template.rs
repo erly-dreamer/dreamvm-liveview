@@ -63,7 +63,7 @@ fn text(value: Dynamic) -> String {
 #[test]
 fn contextual_attributes_routes_and_effect_builders_are_bounded() {
     use dreamvm_liveview::__private::{attribute_boolean, attribute_text};
-    use dreamvm_liveview::{InternalRoute, ViewEffects, ViewError};
+    use dreamvm_liveview::{InternalRoute, ViewEffects};
     assert!(InternalRoute::parse("//outside.example/").is_err());
     assert!(InternalRoute::parse("javascript:alert(1)").is_err());
     assert!(InternalRoute::parse("/%2foutside").is_err());
@@ -85,7 +85,7 @@ fn contextual_attributes_routes_and_effect_builders_are_bounded() {
     });
     assert!(matches!(
         effects.push_event("event", endless),
-        Err(ViewError::LimitExceeded)
+        Err(err) if err.kind() == dreamvm_liveview::ViewErrorKind::LimitExceeded
     ));
     assert!(visited < dreamvm_liveview::Limits::default().nodes);
 }
@@ -160,11 +160,11 @@ fn route_parse_validates_single_cow_representation_and_from_segments_bounds_sepa
 
     assert_eq!(
         InternalRoute::parse(Cow::Borrowed("//evil.invalid/hijack")),
-        Err(ViewError::InvalidRoute)
+        Err(ViewError::invalid_route())
     );
     assert_eq!(
         InternalRoute::parse(Cow::Owned("//evil.invalid/hijack".to_owned())),
-        Err(ViewError::InvalidRoute)
+        Err(ViewError::invalid_route())
     );
     assert_eq!(
         InternalRoute::parse(String::from("/owned/ok"))
@@ -180,7 +180,7 @@ fn route_parse_validates_single_cow_representation_and_from_segments_bounds_sepa
     });
     assert_eq!(
         InternalRoute::from_segments(empty_segments),
-        Err(ViewError::InvalidRoute)
+        Err(ViewError::invalid_route())
     );
     assert!(
         visited <= 65_537,
@@ -204,7 +204,7 @@ fn boolean_attribute_respects_binary_bytes_and_push_event_matches_ready_depth_an
     });
     assert_eq!(
         attribute_boolean(&true, "disabled", &tight).unwrap_err(),
-        ViewError::LimitExceeded
+        ViewError::limit("binary_bytes", 4)
     );
     assert!(
         attribute_boolean(&false, "disabled", &tight)
@@ -229,7 +229,7 @@ fn boolean_attribute_respects_binary_bytes_and_push_event_matches_ready_depth_an
     let mut effects = ViewEffects::default();
     assert_eq!(
         effects.push_event("deep", [("v", depth16)]),
-        Err(ViewError::LimitExceeded)
+        Err(ViewError::limit("depth", 16))
     );
 
     let mut depth15 = Value::Integer(1);

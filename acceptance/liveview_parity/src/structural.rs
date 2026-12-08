@@ -244,7 +244,7 @@ impl LiveView for Structural {
         ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         if state.owner != ctx.pid().to_string() {
-            return Err(ViewError::InvalidField.into());
+            return Err(ViewError::invalid_field().into());
         }
         match event {
             Event::Nested { draft } => {
@@ -252,9 +252,9 @@ impl LiveView for Structural {
                     .limits
                     .count
                     .parse()
-                    .map_err(|_| ViewError::InvalidField)?;
+                    .map_err(|_| ViewError::invalid_field())?;
                 if draft.label.len() > 256 || !(1..=10).contains(&count) {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 state.nested_label = draft.label;
                 state.nested_count = count;
@@ -291,13 +291,13 @@ impl LiveView for Structural {
             }
             Event::Edit { value } => {
                 if value.len() > 256 {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 state.draft = value;
             }
             Event::Host { value } => {
                 if value.len() > 256 {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 let request = RequestMessage::Echo {
                     label: value,
@@ -360,7 +360,7 @@ impl LiveView for Structural {
         ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         if state.owner != ctx.pid().to_string() {
-            return Err(ViewError::InvalidField.into());
+            return Err(ViewError::invalid_field().into());
         }
         state.notice += 1;
         Ok(ViewReady::new(state))

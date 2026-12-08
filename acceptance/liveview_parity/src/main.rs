@@ -67,7 +67,7 @@ impl LiveView for Counter {
         ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         if assigns.owner != ctx.pid().to_string() {
-            return Err(ViewError::InvalidField.into());
+            return Err(ViewError::invalid_field().into());
         }
         let push = matches!(event, CounterEvent::Push);
         match event {
@@ -88,7 +88,7 @@ impl LiveView for Counter {
         ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         if assigns.owner != ctx.pid().to_string() {
-            return Err(ViewError::InvalidField.into());
+            return Err(ViewError::invalid_field().into());
         }
         assigns.count += 1;
         let count = assigns.count;

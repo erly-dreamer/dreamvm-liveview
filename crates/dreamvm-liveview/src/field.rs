@@ -96,6 +96,16 @@ impl From<&str> for Value {
         Self::Text(v.into())
     }
 }
+impl From<&String> for Value {
+    fn from(v: &String) -> Self {
+        Self::from(v.as_str())
+    }
+}
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(v: Option<T>) -> Self {
+        v.map_or(Self::Nil, Into::into)
+    }
+}
 impl From<bool> for Value {
     fn from(v: bool) -> Self {
         Self::Bool(v)
@@ -103,12 +113,17 @@ impl From<bool> for Value {
 }
 
 /// One scoped typed field. Nested readers and writers share their phase ledger.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be stored as a LiveView field",
+    label = "this type needs a LiveView field codec",
+    note = "derive `dreamvm_liveview::Field` for named records and tagged enums"
+)]
 pub trait Field: Sized {
     /// Project from the original immutable source without retaining its loan.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] for incompatible shape, [`ViewError::LimitExceeded`] for admission refusal,
-    /// [`ViewError::AllocationRefused`] for reservation failure, or [`ViewError::ProjectionRefused`] for invalid source.
+    /// Returns [`crate::ViewErrorKind::InvalidField`] for incompatible shape, [`crate::ViewErrorKind::LimitExceeded`] for admission refusal,
+    /// [`crate::ViewErrorKind::AllocationRefused`] for reservation failure, or [`crate::ViewErrorKind::ProjectionRefused`] for invalid source.
     fn read(value: MapValueRef<'_>, budget: &ProjectionBudget) -> Result<Self, ViewError>;
 
     /// Validate and encode a callback-owned field before publishing it.
@@ -120,9 +135,9 @@ pub trait Field: Sized {
     /// Missing record fields are invalid, except for optional fields.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidField`] unless the field explicitly supports absence.
+    /// Returns [`crate::ViewErrorKind::InvalidField`] unless the field explicitly supports absence.
     fn missing() -> Result<Self, ViewError> {
-        Err(ViewError::InvalidField)
+        Err(ViewError::invalid_field())
     }
 }
 
@@ -132,12 +147,12 @@ macro_rules! impl_signed_field {
             impl Field for $ty {
                 fn read(v: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
                     b.nodes(1)?;
-                    let n = v.as_i64()?.ok_or(ViewError::InvalidField)?;
-                    Self::try_from(n).map_err(|_| ViewError::InvalidField)
+                    let n = v.as_i64()?.ok_or_else(ViewError::invalid_field)?;
+                    Self::try_from(n).map_err(|_| ViewError::invalid_field())
                 }
                 fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
                     b.nodes(1)?;
-                    let n = i64::try_from(*self).map_err(|_| ViewError::InvalidField)?;
+                    let n = i64::try_from(*self).map_err(|_| ViewError::invalid_field())?;
                     Ok(Value::Integer(n))
                 }
             }
@@ -151,12 +166,12 @@ macro_rules! impl_unsigned_field {
             impl Field for $ty {
                 fn read(v: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
                     b.nodes(1)?;
-                    let n = v.as_u64()?.ok_or(ViewError::InvalidField)?;
-                    Self::try_from(n).map_err(|_| ViewError::InvalidField)
+                    let n = v.as_u64()?.ok_or_else(ViewError::invalid_field)?;
+                    Self::try_from(n).map_err(|_| ViewError::invalid_field())
                 }
                 fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
                     b.nodes(1)?;
-                    let n = u64::try_from(*self).map_err(|_| ViewError::InvalidField)?;
+                    let n = u64::try_from(*self).map_err(|_| ViewError::invalid_field())?;
                     Ok(Value::from(n))
                 }
             }
@@ -170,16 +185,16 @@ impl_unsigned_field!(u8, u16, u32, u64, usize);
 impl Field for f64 {
     fn read(v: MapValueRef<'_>, b: &ProjectionBudget) -> Result<Self, ViewError> {
         b.nodes(1)?;
-        let n = v.as_f64()?.ok_or(ViewError::InvalidField)?;
+        let n = v.as_f64()?.ok_or_else(ViewError::invalid_field)?;
         if !n.is_finite() {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         Ok(n)
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
         b.nodes(1)?;
         if !self.is_finite() {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         Ok(Value::Float(*self))
     }
@@ -195,15 +210,15 @@ impl<T: Field> Field for Vec<T> {
                 let decoded = T::read(item, b)?;
                 items
                     .try_reserve(1)
-                    .map_err(|_| ViewError::AllocationRefused)?;
+                    .map_err(|_| ViewError::allocation_refused())?;
                 items.push(decoded);
                 Ok(())
             })
             .map_err(|error| match error {
                 ListVisitError::Visitor(e) => e,
-                ListVisitError::Limit => ViewError::LimitExceeded,
-                ListVisitError::Projection => ViewError::ProjectionRefused,
-                ListVisitError::NotProperList => ViewError::InvalidField,
+                ListVisitError::Limit => ViewError::limit("rows", b.row_limit()),
+                ListVisitError::Projection => ViewError::projection_refused(),
+                ListVisitError::NotProperList => ViewError::invalid_field(),
             })?;
             Ok(items)
         })
@@ -212,12 +227,12 @@ impl<T: Field> Field for Vec<T> {
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
         b.nested(|| {
             if self.len() > b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit("rows", b.row_limit()));
             }
             let mut values = Vec::new();
             values
                 .try_reserve(self.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             for item in self {
                 b.nodes(1)?;
                 values.push(item.write(b)?);
@@ -232,20 +247,20 @@ impl Field for String {
         b.nodes(1)?;
         v.with_binary_bytes_bounded(b.limits.binary_bytes.min(b.remaining_bytes()), |bytes| {
             b.bytes(bytes.len())?;
-            let text = std::str::from_utf8(bytes).map_err(|_| ViewError::InvalidField)?;
+            let text = std::str::from_utf8(bytes).map_err(|_| ViewError::invalid_field())?;
             let mut result = String::new();
             result
                 .try_reserve(text.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             result.push_str(text);
             Ok(result)
         })?
-        .ok_or(ViewError::InvalidField)?
+        .ok_or_else(ViewError::invalid_field)?
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
         b.nodes(1)?;
         if self.len() > b.limits.binary_bytes {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit("binary_bytes", b.limits.binary_bytes));
         }
         b.bytes(self.len())?;
         Ok(Value::Text(self.clone()))
@@ -258,7 +273,7 @@ impl Field for bool {
         match v.as_atom()?.as_ref().map(|a| a.as_str()) {
             Some("true") => Ok(true),
             Some("false") => Ok(false),
-            _ => Err(ViewError::InvalidField),
+            _ => Err(ViewError::invalid_field()),
         }
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
@@ -302,6 +317,7 @@ pub fn read_atom_field<T: Field>(
     b.nodes(1)?;
     v.with_atom_map_value_budgeted(&atom(key), &b.lookups, |v| T::read(v, b))?
         .unwrap_or_else(T::missing)
+        .map_err(|err| err.with_field(key))
 }
 
 /// Read a declared nested field using its exact atom or binary schema name.
@@ -312,7 +328,7 @@ pub fn read_atom_field<T: Field>(
 /// compile-time schema name is used for atom lookup, never an input key.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] for duplicate aliases, the selected field/missing error,
+/// Returns [`crate::ViewErrorKind::InvalidField`] for duplicate aliases, the selected field/missing error,
 /// or the existing lookup/admission error, which can precede alias classification.
 pub fn read_named_field<T: Field>(
     v: &MapValueRef<'_>,
@@ -322,17 +338,22 @@ pub fn read_named_field<T: Field>(
     b.nodes(1)?;
     let native = v
         .with_atom_map_value_budgeted(&atom(key), &b.lookups, |v| T::read(v, b))?
-        .transpose()?;
+        .transpose()
+        .map_err(|err| err.with_field(key))?;
     let browser = v
         .with_binary_map_value_budgeted(key.as_bytes(), &b.lookups, |v| {
             if native.is_some() {
-                Err(ViewError::InvalidField)
+                Err(ViewError::invalid_field())
             } else {
                 T::read(v, b)
             }
         })?
-        .transpose()?;
-    native.or(browser).map_or_else(T::missing, Ok)
+        .transpose()
+        .map_err(|err| err.with_field(key))?;
+    native
+        .or(browser)
+        .map_or_else(T::missing, Ok)
+        .map_err(|err| err.with_field(key))
 }
 
 /// Encode one declared record key and value, including key metadata admission.
@@ -346,13 +367,13 @@ pub fn write_named_field<T: Field>(
 ) -> Result<(&'static str, Value), ViewError> {
     b.nodes(1)?;
     b.bytes(key.len())?;
-    Ok((key, v.write(b)?))
+    Ok((key, v.write(b).map_err(|err| err.with_field(key))?))
 }
 
 /// Read an atom or the first atom element of a tagged tuple.
 ///
 /// # Errors
-/// Returns [`ViewError::UnknownEvent`] for an unrecognized tag shape, or a typed admission/source failure.
+/// Returns [`crate::ViewErrorKind::UnknownEvent`] for an unrecognized tag shape, or a typed admission/source failure.
 pub fn enum_tag(v: &MapValueRef<'_>, b: &ProjectionBudget) -> Result<String, ViewError> {
     b.nodes(1)?;
     if let Some(tag) = v.as_atom()? {
@@ -360,44 +381,44 @@ pub fn enum_tag(v: &MapValueRef<'_>, b: &ProjectionBudget) -> Result<String, Vie
         return Ok(tag.as_str().into());
     }
     if v.tuple_arity()?.is_none_or(|n| n == 0) {
-        return Err(ViewError::UnknownEvent);
+        return Err(ViewError::unknown_event());
     }
     v.with_tuple_element(0, |tag| {
-        let tag = tag.as_atom()?.ok_or(ViewError::UnknownEvent)?;
+        let tag = tag.as_atom()?.ok_or_else(ViewError::unknown_event)?;
         b.bytes(tag.as_str().len())?;
         Ok(tag.as_str().into())
     })?
-    .ok_or(ViewError::InvalidField)?
+    .ok_or_else(ViewError::invalid_field)?
 }
 
 /// Reject tuple-shaped encodings for an enum's unit variant.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] if a recognized unit variant was encoded as a tuple, or a source failure.
+/// Returns [`crate::ViewErrorKind::InvalidField`] if a recognized unit variant was encoded as a tuple, or a source failure.
 pub fn enum_unit(v: &MapValueRef<'_>, b: &ProjectionBudget) -> Result<(), ViewError> {
     let _ = b;
     if v.as_atom()?.is_some() {
         Ok(())
     } else {
-        Err(ViewError::InvalidField)
+        Err(ViewError::invalid_field())
     }
 }
 
 /// Validate a recognized named variant, including an empty record variant.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidField`] unless the recognized variant is exactly a tag/record pair.
+/// Returns [`crate::ViewErrorKind::InvalidField`] unless the recognized variant is exactly a tag/record pair.
 pub fn enum_record(v: &MapValueRef<'_>, _b: &ProjectionBudget) -> Result<(), ViewError> {
     if v.tuple_arity()? != Some(2) {
-        return Err(ViewError::InvalidField);
+        return Err(ViewError::invalid_field());
     }
     let is_record = v
         .with_tuple_element(1, |record| record.is_map())?
-        .ok_or(ViewError::InvalidField)??;
+        .ok_or_else(ViewError::invalid_field)??;
     if is_record {
         Ok(())
     } else {
-        Err(ViewError::InvalidField)
+        Err(ViewError::invalid_field())
     }
 }
 
@@ -411,5 +432,5 @@ pub fn enum_field<T: Field>(
     b: &ProjectionBudget,
 ) -> Result<T, ViewError> {
     v.with_tuple_element(1, |record| read_atom_field(&record, key, b))?
-        .ok_or(ViewError::InvalidField)?
+        .ok_or_else(ViewError::invalid_field)?
 }

@@ -5,6 +5,8 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
+mod beam_codec;
+
 use syn::{Data, DeriveInput, Fields, LitStr, Token, Type, parse_macro_input};
 
 struct TemplateInput {
@@ -62,10 +64,14 @@ enum Context {
     Text,
     Svg,
     TextOnly,
+    Textarea,
     AttributeText,
     Boolean,
     Route,
     Href,
+    SvgFragment,
+    Target,
+    InputType,
     Number,
     ViewBox,
     Translate,
@@ -74,7 +80,7 @@ enum Context {
 impl Context {
     fn content_helper(self) -> Option<proc_macro2::Ident> {
         match self {
-            Self::Text | Self::Svg | Self::TextOnly => Some(syn::Ident::new(
+            Self::Text | Self::Svg | Self::TextOnly | Self::Textarea => Some(syn::Ident::new(
                 "render_content",
                 proc_macro2::Span::call_site(),
             )),
@@ -88,6 +94,9 @@ impl Context {
             Self::Boolean => "Boolean",
             Self::Route => "Route",
             Self::Href => "HrefKind",
+            Self::SvgFragment => "SvgFragmentKind",
+            Self::Target => "TargetKind",
+            Self::InputType => "InputTypeKind",
             Self::Number => "Number",
             Self::ViewBox => "ViewBoxKind",
             Self::Translate => "TranslateKind",
@@ -110,6 +119,8 @@ struct ParsedTemplate<'a> {
     slots: Vec<TemplateSlot>,
     root: bool,
     stream_id_slot: Option<usize>,
+    textarea_slots: Vec<usize>,
+    static_events: Vec<String>,
 }
 
 fn compile_template(input: TemplateInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -121,7 +132,20 @@ fn compile_template_in(input: TemplateInput, svg: bool) -> syn::Result<proc_macr
     let parsed =
         tokenize_in(&text, svg).map_err(|message| syn::Error::new_spanned(&source, message))?;
     let context = if svg { quote!(Svg) } else { quote!(Html) };
-    let statics = parsed.statics;
+    let statics: Vec<_> = parsed
+        .statics
+        .iter()
+        .enumerate()
+        .map(|(i, segment)| {
+            if parsed.textarea_slots.contains(&i) {
+                // The HTML tokenizer eats one initial LF after <textarea>.
+                format!("{segment}\n")
+            } else {
+                (*segment).to_owned()
+            }
+        })
+        .collect();
+    let static_events = parsed.static_events;
     let root = parsed.root;
     let stream_id_slot = match parsed.stream_id_slot {
         Some(index) => quote!(Some(#index)),
@@ -156,7 +180,7 @@ fn compile_template_in(input: TemplateInput, svg: bool) -> syn::Result<proc_macr
                 let context = match slot.context {
                     Context::Text => quote!(Html),
                     Context::Svg => quote!(Svg),
-                    Context::TextOnly => quote!(TextOnly),
+                    Context::TextOnly | Context::Textarea => quote!(TextOnly),
                     _ => unreachable!(),
                 };
                 (
@@ -172,6 +196,13 @@ fn compile_template_in(input: TemplateInput, svg: bool) -> syn::Result<proc_macr
                 )
             } else {
                 let kind = slot.context.presence_kind().expect("attribute context");
+                let normalized;
+                let attribute = if matches!(slot.context, Context::Target | Context::InputType | Context::SvgFragment) {
+                    normalized = attribute.to_ascii_lowercase();
+                    &normalized
+                } else {
+                    attribute
+                };
                 (
                     quote!(
                         <_ as ::dreamvm_liveview::__private::presence::Present<
@@ -214,6 +245,7 @@ fn compile_template_in(input: TemplateInput, svg: bool) -> syn::Result<proc_macr
                 #root,
                 #stream_id_slot,
                 &[#(#slots),*],
+                &[#(#static_events),*],
             )
         }
     }})
@@ -273,6 +305,13 @@ fn parse_slot(
         + start;
     let expression = text[start + 1..end].trim();
     let field = expression.strip_prefix('@').ok_or_else(|| {
+        let ident = expression.strip_prefix("self.").unwrap_or(expression);
+        if syn::parse_str::<syn::Ident>(ident).is_ok() {
+            return format!(
+                "add @ to interpolate an assigns field: {{@{ident}}}{}",
+                at()
+            );
+        }
         format!(
             "only {{@field}} slots are supported; use typed components for conditional content{}",
             at()
@@ -646,6 +685,202 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+fn event_binding(name: &str) -> bool {
+    matches!(
+        name,
+        "phx-click"
+            | "phx-click-away"
+            | "phx-change"
+            | "phx-submit"
+            | "phx-focus"
+            | "phx-blur"
+            | "phx-window-focus"
+            | "phx-window-blur"
+            | "phx-keyup"
+            | "phx-keydown"
+            | "phx-window-keyup"
+            | "phx-window-keydown"
+            | "phx-mounted"
+            | "phx-remove"
+            | "phx-viewport-top"
+            | "phx-viewport-bottom"
+            | "phx-auto-recover"
+    )
+}
+
+fn svg_geometry(element: &str, name: &str) -> bool {
+    let attributes = match element {
+        "svg" | "rect" | "use" | "mask" => &["x", "y", "width", "height"][..],
+        "symbol" => &["x", "y", "width", "height", "refX", "refY"],
+        "line" | "lineargradient" => &["x1", "y1", "x2", "y2"],
+        "circle" => &["cx", "cy", "r"],
+        "radialgradient" => &["cx", "cy", "r", "fx", "fy", "fr"],
+        "ellipse" => &["cx", "cy", "rx", "ry"],
+        "text" | "tspan" => &["x", "y", "dx", "dy"],
+        "marker" => &["refX", "refY", "markerWidth", "markerHeight"],
+        "stop" => &["offset"],
+        _ => &[],
+    };
+    (element == "rect" && matches!(name, "rx" | "ry")) || attributes.contains(&name)
+}
+
+fn svg_attribute(element: &str, name: &str) -> bool {
+    svg_geometry(element, name)
+        || matches!(
+            name,
+            "id" | "class"
+                | "aria-label"
+                | "role"
+                | "tabindex"
+                | "fill"
+                | "stroke"
+                | "stroke-width"
+                | "stroke-linecap"
+                | "stroke-linejoin"
+                | "stroke-dasharray"
+                | "stroke-dashoffset"
+                | "stroke-miterlimit"
+                | "fill-opacity"
+                | "stroke-opacity"
+                | "fill-rule"
+                | "clip-rule"
+                | "opacity"
+                | "vector-effect"
+                | "clip-path"
+                | "mask"
+                | "display"
+                | "visibility"
+                | "color"
+        )
+        || name.starts_with("aria-")
+        || name.starts_with("data-")
+        || name.starts_with("phx-value-")
+        || event_binding(name)
+        || matches!(
+            name,
+            "phx-hook" | "phx-target" | "phx-debounce" | "phx-throttle" | "phx-update"
+        )
+        || match name {
+            "href" => matches!(element, "a" | "use" | "lineargradient" | "radialgradient"),
+            "xlink:href" => matches!(element, "use" | "lineargradient" | "radialgradient"),
+            "viewBox" | "preserveAspectRatio" => matches!(element, "svg" | "symbol" | "marker"),
+            "transform" => matches!(
+                element,
+                "svg"
+                    | "a"
+                    | "g"
+                    | "path"
+                    | "use"
+                    | "rect"
+                    | "line"
+                    | "polyline"
+                    | "polygon"
+                    | "circle"
+                    | "ellipse"
+                    | "text"
+                    | "tspan"
+                    | "clippath"
+            ),
+            "d" => element == "path",
+            "points" => matches!(element, "polygon" | "polyline"),
+            "xmlns" | "xmlns:xlink" => element == "svg",
+            "gradientUnits" | "gradientTransform" | "spreadMethod" => {
+                matches!(element, "lineargradient" | "radialgradient")
+            }
+            "stop-color" | "stop-opacity" => element == "stop",
+            "maskUnits" | "maskContentUnits" => element == "mask",
+            "clipPathUnits" => element == "clippath",
+            "orient" | "markerUnits" => element == "marker",
+            "marker-start" | "marker-mid" | "marker-end" => {
+                matches!(element, "path" | "line" | "polyline" | "polygon")
+            }
+            "text-anchor" | "font-family" | "font-size" | "font-weight" | "dominant-baseline" => {
+                matches!(element, "text" | "tspan")
+            }
+            _ => false,
+        }
+}
+
+fn fragment_href(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    })
+}
+
+fn static_attribute(
+    element: &str,
+    name: &str,
+    svg: bool,
+    raw: &str,
+    text: &str,
+    offset: usize,
+    events: &mut Vec<String>,
+) -> Result<(), String> {
+    if svg && matches!(name, "href" | "xlink:href") && element != "a" {
+        if raw.len() > MAX_URL_BYTES || !fragment_href(&decode_html_entities(raw)) {
+            return Err(format!(
+                "SVG <{element}> {name} requires a local #fragment at {}",
+                position(text, offset)
+            ));
+        }
+    } else if matches!(name, "href" | "action") {
+        validate_static_url(raw, name, text, offset)?;
+    }
+    if svg
+        && matches!(
+            name,
+            "fill" | "stroke" | "mask" | "clip-path" | "marker-start" | "marker-mid" | "marker-end"
+        )
+    {
+        let decoded = decode_html_entities(raw);
+        let value = decoded.trim();
+        let fragment = value
+            .strip_prefix("url(")
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(fragment_href);
+        let color = matches!(name, "fill" | "stroke")
+            && (value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'#' || b == b'-')
+                || ["rgb(", "rgba(", "hsl(", "hsla("]
+                    .into_iter()
+                    .any(|prefix| {
+                        value
+                            .strip_prefix(prefix)
+                            .and_then(|s| s.strip_suffix(')'))
+                            .is_some_and(|args| {
+                                args.bytes().all(|b| {
+                                    b.is_ascii_digit()
+                                        || matches!(
+                                            b,
+                                            b' ' | b'.' | b'%' | b',' | b'/' | b'-' | b'+'
+                                        )
+                                })
+                            })
+                    }));
+        if !matches!(value, "none" | "inherit") && !fragment && !color {
+            return Err(format!(
+                "SVG {name} requires a safe paint or local url(#fragment) at {}",
+                position(text, offset)
+            ));
+        }
+    }
+    if event_binding(name) {
+        let event = decode_html_entities(raw);
+        if !event.is_empty()
+            && !event.starts_with('[')
+            && !(name == "phx-auto-recover" && event == "ignore")
+            && !events.contains(&event)
+        {
+            events.push(event);
+        }
+    }
+    Ok(())
+}
+
 fn attribute_context(element: &str, name: &str, svg: bool) -> Result<Context, String> {
     let lower = name.to_ascii_lowercase();
     if matches!(lower.as_str(), "id" | "class" | "title" | "name" | "value")
@@ -654,6 +889,41 @@ fn attribute_context(element: &str, name: &str, svg: bool) -> Result<Context, St
         || lower.starts_with("phx-value-")
     {
         return Ok(Context::AttributeText);
+    }
+    if !svg
+        && matches!(
+            lower.as_str(),
+            "placeholder"
+                | "alt"
+                | "for"
+                | "role"
+                | "tabindex"
+                | "min"
+                | "max"
+                | "step"
+                | "pattern"
+                | "autocomplete"
+                | "inputmode"
+                | "rows"
+                | "cols"
+                | "colspan"
+                | "rowspan"
+                | "rel"
+                | "lang"
+                | "dir"
+                | "phx-debounce"
+                | "phx-throttle"
+                | "phx-target"
+                | "phx-update"
+        )
+    {
+        return Ok(Context::AttributeText);
+    }
+    if !svg && lower == "target" && matches!(element, "a" | "form") {
+        return Ok(Context::Target);
+    }
+    if !svg && lower == "type" && element == "input" {
+        return Ok(Context::InputType);
     }
     if !svg && lower == "datetime" {
         if element == "time" {
@@ -695,16 +965,19 @@ fn attribute_context(element: &str, name: &str, svg: bool) -> Result<Context, St
     {
         return Ok(Context::Boolean);
     }
-    if lower == "href" {
-        return Ok(Context::Href);
+    if matches!(lower.as_str(), "href" | "xlink:href") {
+        return Ok(if svg && element != "a" {
+            Context::SvgFragment
+        } else {
+            Context::Href
+        });
     }
     if lower == "action" {
         return Ok(Context::Route);
     }
     if svg {
         return match name {
-            "x" | "y" | "x1" | "y1" | "x2" | "y2" | "width" | "height" | "cx" | "cy" | "r"
-            | "rx" | "ry" => Ok(Context::Number),
+            _ if svg_geometry(element, name) => Ok(Context::Number),
             "viewBox" => Ok(Context::ViewBox),
             "transform" => Ok(Context::Translate),
             "d" if element == "path" => Ok(Context::Path),
@@ -768,6 +1041,8 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
     let mut stack: Vec<Element> = Vec::new();
     let mut slots = Vec::new();
     let mut stream_id_slot = None;
+    let mut textarea_slots = Vec::new();
+    let mut static_events = Vec::new();
     let mut direct_elements = 0;
     let mut direct_content = false;
     while index < bytes.len() {
@@ -780,10 +1055,17 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                         position(text, index)
                     )
                 })? + index;
-            if let Some(slot_pos) = text[index..end].find("{@").map(|off| index + off) {
+            let body = &text[index..end];
+            if body.starts_with("{@")
+                && body.ends_with('}')
+                && body[1..].find('}') == Some(body.len() - 2)
+            {
+                let slot = parse_slot(text, index, Context::Textarea, String::new(), index, false)?;
+                textarea_slots.push(slots.len());
+                slots.push(slot);
+            } else if let Some(slot_pos) = body.find("{@").map(|off| index + off) {
                 return Err(format!(
-                    "dynamic slots in {} content are unsupported at {}",
-                    element.name,
+                    "a textarea slot must occupy its complete body: <textarea>{{@body}}</textarea> at {}",
                     position(text, slot_pos)
                 ));
             }
@@ -813,6 +1095,30 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
         }
         if bytes[index] == b'<' {
             let element_start = index;
+            if text[index..].starts_with("<%") {
+                return Err(format!(
+                    "use {{@field}} to interpolate an assigns field instead of <% or <%= at {}",
+                    position(text, index)
+                ));
+            }
+            let component = text[index + 1..]
+                .trim_start_matches('/')
+                .split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                .next()
+                .unwrap_or_default();
+            if component.starts_with('.')
+                || component.split_once('.').is_some_and(|(module, _)| {
+                    module
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_uppercase)
+                })
+            {
+                return Err(format!(
+                    "render a Component<A> with {{@comp}} instead of a Phoenix component tag at {}",
+                    position(text, index)
+                ));
+            }
             if text[index..].starts_with("<!") || text[index..].starts_with("<?") {
                 return Err(format!(
                     "markup declarations and processing instructions belong in the application layout at {}",
@@ -902,6 +1208,12 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                         | "defs"
                         | "marker"
                         | "clippath"
+                        | "use"
+                        | "symbol"
+                        | "lineargradient"
+                        | "radialgradient"
+                        | "stop"
+                        | "mask"
                 )
             {
                 return Err(format!(
@@ -989,6 +1301,18 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                         | "img"
                         | "figure"
                         | "figcaption"
+                        | "canvas"
+                        | "video"
+                        | "audio"
+                        | "picture"
+                        | "source"
+                        | "ins"
+                        | "del"
+                        | "dfn"
+                        | "data"
+                        | "search"
+                        | "bdi"
+                        | "bdo"
                 )
             {
                 return Err(format!(
@@ -1041,6 +1365,12 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                 }
                 let attribute = &text[attribute_start..index];
                 let attr_lower = attribute.to_ascii_lowercase();
+                if attr_lower.starts_with("x-") || (svg && !svg_attribute(&name, attribute)) {
+                    return Err(format!(
+                        "unsupported attribute {attribute:?} on <{name}> at {}",
+                        position(text, attribute_start)
+                    ));
+                }
                 if attr_lower == "id" {
                     if seen_id {
                         return Err(format!(
@@ -1107,10 +1437,15 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                                 position(text, brace_pos)
                             ));
                         }
-                        if attr_lower == "href" || attr_lower == "action" {
-                            let raw_value = &text[value_start..index];
-                            validate_static_url(raw_value, &attr_lower, text, value_start)?;
-                        }
+                        static_attribute(
+                            &name,
+                            &attr_lower,
+                            svg,
+                            &text[value_start..index],
+                            text,
+                            value_start,
+                            &mut static_events,
+                        )?;
                         if attr_lower == "phx-update" && &text[value_start..index] == "stream" {
                             has_phx_update_stream = true;
                         }
@@ -1140,10 +1475,15 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
                                 position(text, brace_pos)
                             ));
                         }
-                        if attr_lower == "href" || attr_lower == "action" {
-                            let raw_value = &text[value_start..index];
-                            validate_static_url(raw_value, &attr_lower, text, value_start)?;
-                        }
+                        static_attribute(
+                            &name,
+                            &attr_lower,
+                            svg,
+                            &text[value_start..index],
+                            text,
+                            value_start,
+                            &mut static_events,
+                        )?;
                         if attr_lower == "phx-update" && &text[value_start..index] == "stream" {
                             has_phx_update_stream = true;
                         }
@@ -1229,6 +1569,8 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
         // Lexical balance cannot prove HTML browser tree shape (implicit closing).
         root: false,
         stream_id_slot,
+        textarea_slots,
+        static_events,
     })
 }
 
@@ -1237,7 +1579,7 @@ fn tokenize_in(text: &str, outer_svg: bool) -> Result<ParsedTemplate<'_>, String
 /// Also implements the bounded `Field` record protocol, so the same struct can
 /// be used in a stateless component, optional child or keyed row collection.
 /// Generic structs are rejected; declare concrete field types.
-#[proc_macro_derive(Assigns)]
+#[proc_macro_derive(Assigns, attributes(assigns))]
 pub fn assigns(input: TokenStream) -> TokenStream {
     derive_assigns(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
@@ -1288,6 +1630,7 @@ fn live_stream_row_type(ty: &syn::Type) -> Option<&syn::Type> {
 }
 
 fn derive_assigns(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let codec = beam_codec::enabled(&input.attrs, "assigns")?;
     let name = input.ident;
     let Data::Struct(data) = input.data else {
         return Err(syn::Error::new_spanned(
@@ -1343,39 +1686,41 @@ fn derive_assigns(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             });
         }
     }
+    let codec = codec.then(|| beam_codec::record(&name, &fields, &keys));
     let fields = fields
         .named
         .iter()
         .map(|field| field.ident.as_ref().unwrap())
         .collect::<Vec<_>>();
     Ok(quote! {
+        #codec
         impl #name {
             #(#stream_keys)*
         }
         impl ::dreamvm_liveview::Assigns for #name {
-            fn decode(payload: ::dreamvm_liveview::Payload<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
+            fn decode(payload: ::dreamvm_liveview::Payload<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
                 payload.ensure_map()?;
                 budget.nested(|| {
-                    Ok(Self { #(#fields: payload.assign_with_budget(#keys, budget)?),* })
+                    ::core::result::Result::Ok(Self { #(#fields: payload.assign_with_budget(#keys, budget)?),* })
                 })
             }
-            fn fields(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Vec<(&'static str, ::dreamvm_liveview::Value)>, ::dreamvm_liveview::ViewError> {
+            fn fields(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<::std::vec::Vec<(&'static str, ::dreamvm_liveview::Value)>, ::dreamvm_liveview::ViewError> {
                 budget.nested(|| {
-                    Ok(vec![#(::dreamvm_liveview::__private::write_named_field(#keys, &self.#fields, budget)?),*])
+                    ::core::result::Result::Ok(::std::vec![#(::dreamvm_liveview::__private::write_named_field(#keys, &self.#fields, budget)?),*])
                 })
             }
         }
         impl ::dreamvm_liveview::Field for #name {
-            fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
-                if !value.is_map().map_err(|_| ::dreamvm_liveview::ViewError::ProjectionRefused)? {
-                    return Err(::dreamvm_liveview::ViewError::InvalidField);
+            fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
+                if !value.is_map().map_err(|_| ::dreamvm_liveview::ViewError::projection_refused())? {
+                    return ::core::result::Result::Err(::dreamvm_liveview::ViewError::invalid_field());
                 }
                 budget.nested(|| {
-                    Ok(Self { #(#fields: ::dreamvm_liveview::__private::read_named_field(&value, #keys, budget)?),* })
+                    ::core::result::Result::Ok(Self { #(#fields: ::dreamvm_liveview::__private::read_named_field(&value, #keys, budget)?),* })
                 })
             }
-            fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
-                Ok(::dreamvm_liveview::Value::Record(<Self as ::dreamvm_liveview::Assigns>::fields(self, budget)?))
+            fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
+                ::core::result::Result::Ok(::dreamvm_liveview::Value::Record(<Self as ::dreamvm_liveview::Assigns>::fields(self, budget)?))
             }
         }
     })
@@ -1396,14 +1741,7 @@ pub fn field_derive(input: TokenStream) -> TokenStream {
 }
 
 fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    for attr in &input.attrs {
-        if attr.path().is_ident("field") {
-            return Err(syn::Error::new_spanned(
-                attr,
-                "field options belong on variants, not on the type",
-            ));
-        }
-    }
+    let codec = beam_codec::enabled(&input.attrs, "field")?;
     let name = input.ident;
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -1429,16 +1767,18 @@ fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 }
             }
             let keys = record_keys(&fields)?;
+            let codec = codec.then(|| beam_codec::record(&name, &fields, &keys));
             let fields = fields
                 .named
                 .iter()
                 .map(|field| field.ident.as_ref().unwrap())
                 .collect::<Vec<_>>();
             Ok(quote! {
+                #codec
                 impl ::dreamvm_liveview::Field for #name {
                     fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
-                        if !value.is_map().map_err(|_| ::dreamvm_liveview::ViewError::ProjectionRefused)? {
-                            return Err(::dreamvm_liveview::ViewError::InvalidField);
+                        if !value.is_map().map_err(|_| ::dreamvm_liveview::ViewError::projection_refused())? {
+                            return Err(::dreamvm_liveview::ViewError::invalid_field());
                         }
                         budget.nested(|| {
                             Ok(Self { #(#fields: ::dreamvm_liveview::__private::read_named_field(&value, #keys, budget)?),* })
@@ -1454,18 +1794,22 @@ fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             })
         }
         Data::Enum(data) => {
-            let (read_arms, write_arms, _) = collect_enum_arms(data, "field", "Field", false)?;
+            let (_, read_arms, write_arms, _, beam) =
+                collect_enum_arms(data, "field", "Field", false, codec)?;
+            let codec = codec.then(|| beam.implement(&name));
             let write = if write_arms.is_empty() {
                 quote!(match *self {})
             } else {
                 quote!(match self { #(#write_arms,)* })
             };
             Ok(quote! {
+                #codec
                 impl ::dreamvm_liveview::Field for #name {
                     fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
-                        match ::dreamvm_liveview::__private::enum_tag(&value, budget)?.as_str() {
+                        let tag = ::dreamvm_liveview::__private::enum_tag(&value, budget)?;
+                        match tag.as_str() {
                             #(#read_arms,)*
-                            _ => Err(::dreamvm_liveview::ViewError::UnknownEvent),
+                            _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
                         }
                     }
                     fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
@@ -1483,9 +1827,11 @@ fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 }
 
 type EnumArms = (
+    Vec<String>,
     Vec<proc_macro2::TokenStream>,
     Vec<proc_macro2::TokenStream>,
     Vec<proc_macro2::TokenStream>,
+    beam_codec::Enum,
 );
 
 fn collect_enum_arms(
@@ -1493,11 +1839,14 @@ fn collect_enum_arms(
     attr_name: &str,
     derive_name: &str,
     with_browser: bool,
+    with_codec: bool,
 ) -> syn::Result<EnumArms> {
     let mut browser_arms = Vec::new();
     let mut read_arms = Vec::new();
     let mut write_arms = Vec::new();
     let mut tags = std::collections::HashSet::new();
+    let mut event_names = Vec::new();
+    let mut codec = beam_codec::Enum::default();
     for variant in data.variants {
         let ident = variant.ident;
         let mut explicit_rename: Option<String> = None;
@@ -1531,8 +1880,12 @@ fn collect_enum_arms(
                 format!("{derive_name} tags must be nonempty and unique"),
             ));
         }
+        event_names.push(key.clone());
         match variant.fields {
             Fields::Unit => {
+                if with_codec {
+                    codec.variant(&key, &ident, None);
+                }
                 if with_browser {
                     browser_arms.push(quote!(#key => {
                         payload.ensure_map()?;
@@ -1557,6 +1910,9 @@ fn collect_enum_arms(
                     }
                 }
                 let keys = record_keys(&fields)?;
+                if with_codec {
+                    codec.variant(&key, &ident, Some((&fields, &keys)));
+                }
                 let fields = fields
                     .named
                     .iter()
@@ -1565,7 +1921,7 @@ fn collect_enum_arms(
                 if with_browser {
                     browser_arms.push(quote!(#key => {
                         payload.ensure_map()?;
-                        budget.nested(|| Ok(Self::#ident { #(#fields: payload.get_with_budget(#keys, budget)?),* }))
+                        budget.nested(|| Ok(Self::#ident { #(#fields: payload.get_with_budget(#keys, budget).map_err(|err| err.with_field(#keys))?),* }))
                     }));
                 }
                 read_arms.push(quote!(#key => { ::dreamvm_liveview::__private::enum_record(&value, budget)?; budget.nested(|| budget.nested(|| Ok(Self::#ident { #(#fields: ::dreamvm_liveview::__private::enum_field(&value, #keys, budget)?),* }))) }));
@@ -1586,7 +1942,7 @@ fn collect_enum_arms(
             }
         }
     }
-    Ok((read_arms, write_arms, browser_arms))
+    Ok((event_names, read_arms, write_arms, browser_arms, codec))
 }
 
 /// Dispatch browser events and decode bounded native notification/continuation enums.
@@ -1623,8 +1979,8 @@ fn derive_event(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let Data::Enum(data) = input.data else {
         return Err(syn::Error::new_spanned(name, "LiveEvent requires an enum"));
     };
-    let (read_arms, write_arms, browser_arms) =
-        collect_enum_arms(data, "live_event", "LiveEvent", true)?;
+    let (event_names, read_arms, write_arms, browser_arms, _) =
+        collect_enum_arms(data, "live_event", "LiveEvent", true, false)?;
     let write = if write_arms.is_empty() {
         quote!(match *self {})
     } else {
@@ -1632,16 +1988,18 @@ fn derive_event(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     };
     Ok(quote! {
         impl ::dreamvm_liveview::LiveEvent for #name {
+            const EVENT_NAMES: &'static [&'static str] = &[#(#event_names),*];
             fn decode(name: &str, payload: ::dreamvm_liveview::Payload<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
                 let _ = (&payload, &budget);
-                match name { #(#browser_arms,)* _ => Err(::dreamvm_liveview::ViewError::UnknownEvent) }
+                match name { #(#browser_arms,)* _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(name)) }
             }
         }
         impl ::dreamvm_liveview::Field for #name {
             fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
-                match ::dreamvm_liveview::__private::enum_tag(&value, budget)?.as_str() {
+                let tag = ::dreamvm_liveview::__private::enum_tag(&value, budget)?;
+                        match tag.as_str() {
                     #(#read_arms,)*
-                    _ => Err(::dreamvm_liveview::ViewError::UnknownEvent),
+                    _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
                 }
             }
             fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
@@ -1763,6 +2121,26 @@ mod tests {
     }
 
     #[test]
+    fn new_contexts_reject_remote_svg_references_and_executable_bindings() {
+        for source in [
+            "<svg><use href=\"https://example.com/image.svg#icon\"/></svg>",
+            "<svg><use xlink:href=\"//example.com/icon.svg\"></use></svg>",
+            "<svg><mask href=\"#other\"></mask></svg>",
+            "<svg><circle width={@size}/></svg>",
+            "<svg><path fill=\"url(https://example.com/paint)\"></path></svg>",
+            "<div x-on:click=\"handler\"></div>",
+            "<div phx-hook={@hook}></div>",
+            "<my-widget></my-widget>",
+        ] {
+            assert!(tokenize(source).is_err(), "{source}");
+        }
+        let template = parsed(
+            r#"<form phx-auto-recover="ignore" phx-change="reconcile"><button phx-click="[[&quot;focus&quot;,&#123;&#125;]]">Focus</button></form>"#,
+        );
+        assert_eq!(template.static_events, ["reconcile"]);
+    }
+
+    #[test]
     fn svg_path_d_attribute_selects_path_context() {
         let template = parsed("<svg><path d={@line}/></svg>");
         assert_eq!(template.slots.len(), 1);
@@ -1847,8 +2225,8 @@ mod tests {
                 "unsupported HTML component element \"title\"; document and executable contexts belong in the application layout at line 1, column 1",
             ),
             (
-                "<textarea>{@label}</textarea>",
-                "dynamic slots in textarea content are unsupported at line 1, column 11",
+                "<textarea>text {@label}</textarea>",
+                "a textarea slot must occupy its complete body: <textarea>{@body}</textarea> at line 1, column 16",
             ),
             (
                 "<!-- {@label} -->",
@@ -1880,11 +2258,11 @@ mod tests {
             ),
             (
                 "<svg><rect d={@line}/></svg>",
-                "dynamic SVG attribute \"d\" is unsupported; use a reviewed typed geometry context or static palette classes at line 1, column 14",
+                "unsupported attribute \"d\" on <rect> at line 1, column 12",
             ),
             (
                 "<svg d={@line}></svg>",
-                "dynamic SVG attribute \"d\" is unsupported; use a reviewed typed geometry context or static palette classes at line 1, column 8",
+                "unsupported attribute \"d\" on <svg> at line 1, column 6",
             ),
             (
                 "<svg><g transform=\"translate({@x} 0)\"></g></svg>",
@@ -1904,7 +2282,7 @@ mod tests {
             ),
             (
                 "<div>{some_expression}</div>",
-                "only {@field} slots are supported; use typed components for conditional content at line 1, column 6",
+                "add @ to interpolate an assigns field: {@some_expression} at line 1, column 6",
             ),
             (
                 "<div>{@field + 1}</div>",

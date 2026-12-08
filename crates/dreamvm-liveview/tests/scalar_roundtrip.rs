@@ -37,7 +37,7 @@ impl LiveView for ScalarView {
         let count = params
             .get_str("count")?
             .parse()
-            .map_err(|_| ViewError::InvalidField)?;
+            .map_err(|_| ViewError::invalid_field())?;
         Ok(ViewStep::ready(Counter { count }))
     }
     async fn handle_event(
@@ -49,7 +49,7 @@ impl LiveView for ScalarView {
             return Ok(ViewReady::new(assigns).reply(std::iter::empty::<(&str, Value)>())?);
         }
         if let Event::Set { count } = event {
-            assigns.count = count.parse().map_err(|_| ViewError::InvalidField)?;
+            assigns.count = count.parse().map_err(|_| ViewError::invalid_field())?;
         }
         Ok(ViewReady::new(assigns))
     }
@@ -80,8 +80,8 @@ impl LiveView for LimitView {
         } else {
             params.get_str("count")
         };
-        if !matches!(result, Err(ViewError::LimitExceeded)) {
-            return Err(ViewError::InvalidField);
+        if !matches!(result, Err(err) if err.kind() == ViewErrorKind::LimitExceeded) {
+            return Err(ViewError::invalid_field());
         }
         Ok(ViewStep::ready(Counter { count: 1 }))
     }

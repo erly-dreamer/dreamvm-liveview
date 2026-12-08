@@ -134,7 +134,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
             Box::pin(async move {
                 let beam_self: Pid = ctx.apply("erlang", "self", &[] as &[i64]).await?;
                 if beam_self != mounting || beam_self != ctx.pid() {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 let connected = ctx.connected();
                 if connected {
@@ -146,7 +146,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
                 };
                 let state = exchange(APP, ctx, request).await?;
                 if state.owner != beam_self.to_string() {
-                    return Err(ViewError::InvalidField.into());
+                    return Err(ViewError::invalid_field().into());
                 }
                 Ok(ViewReady::new(state))
             })
@@ -157,7 +157,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
         mut state: State,
         ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<State>, LiveViewError> {
-        let count = count.parse().map_err(|_| ViewError::InvalidField)?;
+        let count = count.parse().map_err(|_| ViewError::invalid_field())?;
         // This suspended frame holds the temporary value through the wait.
         // Phoenix must never see it, whether the call succeeds, fails or is
         // cancelled.
@@ -169,7 +169,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
         if mode == "caught-raise" {
             let caught = ctx.apply_caught::<_, i64>("erlang", "error", &raise);
             if caught.await?.is_ok() {
-                return Err(ViewError::InvalidField.into());
+                return Err(ViewError::invalid_field().into());
             }
         }
         let propagate = mode == "hold-uncaught";
@@ -180,7 +180,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
         };
         state = match exchange(APP, ctx, request).await {
             Ok(new) if new.owner == ctx.pid().to_string() => new,
-            Ok(_) => return Err(ViewError::InvalidField.into()),
+            Ok(_) => return Err(ViewError::invalid_field().into()),
             Err(error) if propagate => return Err(error.into()),
             Err(error) => State {
                 count: previous,
@@ -201,7 +201,7 @@ impl<const APP: usize> LiveView for AppView<APP> {
     ) -> Result<ViewReady<Self::Assigns>, LiveViewError> {
         let Info::Published { app, count } = info;
         if app != state.app {
-            return Err(ViewError::InvalidField.into());
+            return Err(ViewError::invalid_field().into());
         }
         state.count = count;
         Ok(ViewReady::new(state))

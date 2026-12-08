@@ -1,0 +1,11 @@
+error: use {@field} to interpolate an assigns field instead of <% or <%= at line 1, column 4
+ --> tests/ui/fail_heex_eex.rs:6:25
+  |
+6 |     let _ = heex!(Page, "<p><%= @title %></p>");
+  |                         ^^^^^^^^^^^^^^^^^^^^^^
+
+error: use {@field} to interpolate an assigns field instead of <% or <%= at line 1, column 4
+ --> tests/ui/fail_heex_eex.rs:7:29
+  |
+7 |     let _ = heex_svg!(Page, "<g><% if ready %></g>");
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^

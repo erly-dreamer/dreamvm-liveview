@@ -29,6 +29,7 @@ pub struct Template<A: 'static> {
     /// True only for a checked single static element root.
     pub(crate) root: bool,
     pub(crate) stream_id_slot: Option<usize>,
+    pub(crate) static_events: &'static [&'static str],
     /// Slots with both owned-assign and scoped socket projection.
     pub(crate) slots: &'static [Slot<A>],
 }
@@ -64,6 +65,7 @@ impl<A: 'static> Template<A> {
         root: bool,
         stream_id_slot: Option<usize>,
         slots: &'static [Slot<A>],
+        static_events: &'static [&'static str],
     ) -> Self {
         assert!(
             statics.len() == slots.len() + 1 + stream_id_slot.is_some() as usize,
@@ -102,6 +104,7 @@ impl<A: 'static> Template<A> {
             root,
             stream_id_slot,
             slots,
+            static_events,
         }
     }
 
@@ -109,6 +112,32 @@ impl<A: 'static> Template<A> {
     #[must_use]
     pub const fn statics(&self) -> &'static [&'static str] {
         self.statics
+    }
+
+    /// Distinct static Phoenix event names in source order.
+    #[must_use]
+    pub const fn static_events(&self) -> &'static [&'static str] {
+        self.static_events
+    }
+
+    /// Check every literal Phoenix event binding against the event type.
+    ///
+    /// # Panics
+    /// Panics if a static binding has no corresponding event variant.
+    pub const fn assert_events_valid<E: crate::LiveEvent>(&self) {
+        let mut i = 0;
+        while i < self.static_events.len() {
+            let event = self.static_events[i];
+            let mut j = 0;
+            while j < E::EVENT_NAMES.len() && !const_str_eq(event, E::EVENT_NAMES[j]) {
+                j += 1;
+            }
+            assert!(
+                j < E::EVENT_NAMES.len(),
+                "static phx-* event is absent from LiveEvent::EVENT_NAMES"
+            );
+            i += 1;
+        }
     }
 
     /// Deterministic identity of the static shape and slot contexts.
@@ -151,7 +180,7 @@ impl<A: 'static> Template<A> {
     /// Phoenix's `@streams`, so the stream container is written without them.
     ///
     /// # Errors
-    /// Returns [`ViewError::InvalidContext`], [`ViewError::LimitExceeded`], or [`ViewError::AllocationRefused`]
+    /// Returns [`crate::ViewErrorKind::InvalidContext`], [`crate::ViewErrorKind::LimitExceeded`], or [`crate::ViewErrorKind::AllocationRefused`]
     /// if any slot or nested component exceeds `budget` or violates insertion context.
     pub fn render_html(&self, assigns: &A, budget: &ProjectionBudget) -> Result<String, ViewError> {
         let prepared = budget.with_ssr_static(true, || prepare(self, assigns, budget, true))?;
@@ -176,7 +205,7 @@ fn write_interleaved_html(
     budget: &ProjectionBudget,
 ) -> Result<(), ViewError> {
     if statics.len() != dynamics.len() + 1 {
-        return Err(ViewError::InvalidContext);
+        return Err(ViewError::invalid_context());
     }
     for (idx, dyn_val) in dynamics.iter().enumerate() {
         append_checked_str(out, statics[idx])?;
@@ -184,10 +213,10 @@ fn write_interleaved_html(
             DynamicValue::Unchanged | DynamicValue::Empty | DynamicValue::Stream(_) => {}
             DynamicValue::InlineAscii { buf, len } => {
                 let s = core::str::from_utf8(&buf[..usize::from(*len)])
-                    .map_err(|_| ViewError::ProjectionRefused)?;
+                    .map_err(|_| ViewError::projection_refused())?;
                 append_checked_str(out, s)?;
             }
-            DynamicValue::Text(s) => {
+            DynamicValue::Text(s) | DynamicValue::SafeHtml(s) => {
                 append_checked_str(out, s)?;
             }
             DynamicValue::Rendered(child) => {
@@ -221,7 +250,7 @@ fn write_interleaved_html(
 
 fn append_checked_str(out: &mut String, s: &str) -> Result<(), ViewError> {
     out.try_reserve(s.len())
-        .map_err(|_| ViewError::AllocationRefused)?;
+        .map_err(|_| ViewError::allocation_refused())?;
     out.push_str(s);
     Ok(())
 }
@@ -392,7 +421,7 @@ impl<R> std::fmt::Debug for StreamKey<R> {
 ///
 /// A stream renders only from its LiveView's own template: inside a
 /// [`Component`] or [`KeyedRows`] row it fails with
-/// [`ViewError::InvalidContext`], and [`Template::render_html`] writes the
+/// [`crate::ViewErrorKind::InvalidContext`], and [`Template::render_html`] writes the
 /// container empty.
 pub struct LiveStream<R>(PhantomData<fn() -> R>);
 
@@ -438,7 +467,7 @@ impl<R> Field for LiveStream<R> {
         if v.as_atom()?.is_some_and(|a| a.as_str() == "nil") {
             Ok(Self::new())
         } else {
-            Err(ViewError::InvalidField)
+            Err(ViewError::invalid_field())
         }
     }
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
@@ -462,7 +491,7 @@ impl<R: StreamRow> RenderField for LiveStream<R> {
     });
 
     fn render(&self, _: &ProjectionBudget) -> Result<Dynamic, ViewError> {
-        Err(ViewError::InvalidContext)
+        Err(ViewError::invalid_context())
     }
 }
 
@@ -491,7 +520,7 @@ impl StreamSlot {
         b: &ProjectionBudget,
     ) -> Result<Dynamic, ViewError> {
         if self.context == ContentContext::TextOnly || self.rows.context != self.context {
-            return Err(ViewError::InvalidContext);
+            return Err(ViewError::invalid_context());
         }
         b.nested(|| {
             metadata(self.rows.statics, b)?;
@@ -574,9 +603,13 @@ pub(crate) enum DynamicValue {
     /// Clear a previous optional child.
     Empty,
     /// Stack-allocated ASCII text (`<= 23` bytes: integers, booleans, boolean attributes).
-    InlineAscii { buf: [u8; 23], len: u8 },
+    InlineAscii {
+        buf: [u8; 23],
+        len: u8,
+    },
     /// Escaped text or a completely encoded contextual attribute.
     Text(String),
+    SafeHtml(String),
     /// Stateless child, with every dynamic already prepared.
     Rendered(Prepared),
     /// Actual Phoenix keyed-comprehension input (connected diff-tracking path).
@@ -650,6 +683,10 @@ pub trait StreamRow: Assigns {
 }
 
 /// A stateless component's assign type selects its immutable compiled template.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no LiveView component template",
+    label = "implement `ComponentAssigns` and provide its `TEMPLATE`"
+)]
 pub trait ComponentAssigns: Assigns {
     /// The typed template for this component.
     fn template() -> &'static Template<Self>;
@@ -731,18 +768,18 @@ impl<A> KeyedRows<A> {
     /// that default.
     ///
     /// # Errors
-    /// Returns [`ViewError::DuplicateKey`] for repeated row identity, [`ViewError::LimitExceeded`]
-    /// past that ceiling, or [`ViewError::AllocationRefused`].
+    /// Returns [`crate::ViewErrorKind::DuplicateKey`] for repeated row identity, [`crate::ViewErrorKind::LimitExceeded`]
+    /// past that ceiling, or [`crate::ViewErrorKind::AllocationRefused`].
     pub fn new(rows: Vec<(RowKey, A)>) -> Result<Self, ViewError> {
         if rows.len() > crate::Limits::default().rows {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit_exceeded());
         }
         let mut seen = HashSet::new();
         seen.try_reserve(rows.len())
-            .map_err(|_| ViewError::AllocationRefused)?;
+            .map_err(|_| ViewError::allocation_refused())?;
         for (key, _) in &rows {
             if !seen.insert(key) {
-                return Err(ViewError::DuplicateKey);
+                return Err(ViewError::duplicate_key());
             }
         }
         Ok(Self { rows })
@@ -759,6 +796,23 @@ impl<A> KeyedRows<A> {
     pub fn rows(&self) -> &[(RowKey, A)] {
         &self.rows
     }
+
+    /// Borrow a row value mutably while preserving its key.
+    pub fn get_mut(&mut self, key: &RowKey) -> Option<&mut A> {
+        self.iter_mut()
+            .find(|(existing, _)| *existing == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Borrow keys and mutable values in their supplied order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&RowKey, &mut A)> {
+        self.rows.iter_mut().map(|(key, value)| (&*key, value))
+    }
+
+    /// Borrow mutable values in their supplied order.
+    pub fn iter_values_mut(&mut self) -> impl Iterator<Item = &mut A> {
+        self.rows.iter_mut().map(|(_, value)| value)
+    }
 }
 
 impl<A: Assigns> Field for KeyedRows<A> {
@@ -770,25 +824,25 @@ impl<A: Assigns> Field for KeyedRows<A> {
                 b.nodes(1)?; // list cell, independent of logical container depth
                 b.nested(|| {
                     if row.tuple_arity()? != Some(2) {
-                        return Err(ViewError::InvalidField);
+                        return Err(ViewError::invalid_field());
                     }
                     let key = row
                         .with_tuple_element(0, |v| RowKey::read(v, b))?
-                        .ok_or(ViewError::InvalidField)??;
+                        .ok_or_else(ViewError::invalid_field)??;
                     let fields = row
                         .with_tuple_element(1, |v| A::read(v, b))?
-                        .ok_or(ViewError::InvalidField)??;
+                        .ok_or_else(ViewError::invalid_field)??;
                     rows.try_reserve(1)
-                        .map_err(|_| ViewError::AllocationRefused)?;
+                        .map_err(|_| ViewError::allocation_refused())?;
                     rows.push((key, fields));
                     Ok(())
                 })
             })
             .map_err(|error| match error {
                 ListVisitError::Visitor(e) => e,
-                ListVisitError::Limit => ViewError::LimitExceeded,
-                ListVisitError::Projection => ViewError::ProjectionRefused,
-                ListVisitError::NotProperList => ViewError::InvalidField,
+                ListVisitError::Limit => ViewError::limit_exceeded(),
+                ListVisitError::Projection => ViewError::projection_refused(),
+                ListVisitError::NotProperList => ViewError::invalid_field(),
             })?;
             Self::new(rows)
         })
@@ -797,12 +851,12 @@ impl<A: Assigns> Field for KeyedRows<A> {
     fn write(&self, b: &ProjectionBudget) -> Result<Value, ViewError> {
         b.nested(|| {
             if self.rows.len() > b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit_exceeded());
             }
             let mut values = Vec::new();
             values
                 .try_reserve(self.rows.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             for (key, row) in &self.rows {
                 b.nodes(1)?;
                 values.push(b.nested(|| Ok(Value::Tuple(vec![key.write(b)?, row.write(b)?])))?);
@@ -813,6 +867,11 @@ impl<A: Assigns> Field for KeyedRows<A> {
 }
 
 /// Renderable text or structural field. Templates choose this typed boundary.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be interpolated into a `{{@slot}}`",
+    note = "optional values and lists (such as `Option<String>` and `Vec<String>`) need an explicit rendering choice",
+    note = "choose a scalar fallback before rendering, or use `Component<A>` and `KeyedRows<A>` for structure"
+)]
 pub trait RenderField: Field {
     /// Row template when this field is a [`LiveStream`].
     #[doc(hidden)]
@@ -836,7 +895,7 @@ fn render_signed_i64(n: i64, b: &ProjectionBudget) -> Result<Dynamic, ViewError>
     let (buf, len) = format_i64_ascii(n);
     b.nodes(1)?;
     if len > b.limits.binary_bytes {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit_exceeded());
     }
     b.bytes(len)?;
     Ok(Dynamic(DynamicValue::InlineAscii {
@@ -849,7 +908,7 @@ fn render_unsigned_u64(n: u64, b: &ProjectionBudget) -> Result<Dynamic, ViewErro
     let (buf, len) = format_u64_ascii(n);
     b.nodes(1)?;
     if len > b.limits.binary_bytes {
-        return Err(ViewError::LimitExceeded);
+        return Err(ViewError::limit_exceeded());
     }
     b.bytes(len)?;
     Ok(Dynamic(DynamicValue::InlineAscii {
@@ -863,7 +922,7 @@ macro_rules! impl_signed_render_field {
         $(
             impl RenderField for $ty {
                 fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
-                    let n = i64::try_from(*self).map_err(|_| ViewError::InvalidField)?;
+                    let n = i64::try_from(*self).map_err(|_| ViewError::invalid_field())?;
                     render_signed_i64(n, b)
                 }
             }
@@ -876,7 +935,7 @@ macro_rules! impl_unsigned_render_field {
         $(
             impl RenderField for $ty {
                 fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
-                    let n = u64::try_from(*self).map_err(|_| ViewError::InvalidField)?;
+                    let n = u64::try_from(*self).map_err(|_| ViewError::invalid_field())?;
                     render_unsigned_u64(n, b)
                 }
             }
@@ -890,12 +949,12 @@ impl_unsigned_render_field!(u8, u16, u32, u64, usize);
 impl RenderField for f64 {
     fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
         if !self.is_finite() {
-            return Err(ViewError::InvalidField);
+            return Err(ViewError::invalid_field());
         }
         let text = self.to_string();
         b.nodes(1)?;
         if text.len() > b.limits.binary_bytes {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit_exceeded());
         }
         b.bytes(text.len())?;
         if text.len() <= 23 {
@@ -911,7 +970,7 @@ impl RenderField for bool {
         let s: &[u8] = if *self { b"true" } else { b"false" };
         b.nodes(1)?;
         if s.len() > b.limits.binary_bytes {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit_exceeded());
         }
         b.bytes(s.len())?;
         Ok(Dynamic::inline_ascii(s))
@@ -922,7 +981,7 @@ impl<A: ComponentAssigns> RenderField for Component<A> {
         prepare(A::template(), &self.0, b, false).map(Dynamic::rendered)
     }
 }
-impl<T: RenderField> RenderField for Option<T> {
+impl<A: ComponentAssigns> RenderField for Option<Component<A>> {
     fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
         match self {
             Some(v) => v.render(b),
@@ -933,26 +992,38 @@ impl<T: RenderField> RenderField for Option<T> {
         }
     }
 }
+impl<A: ComponentAssigns> RenderField for Option<KeyedRows<A>> {
+    fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
+        match self {
+            Some(rows) => rows.render(b),
+            None => {
+                b.nodes(1)?;
+                Ok(Dynamic::empty())
+            }
+        }
+    }
+}
+
 impl<A: ComponentAssigns> RenderField for KeyedRows<A> {
     fn render(&self, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
         b.nested(|| {
             if self.rows.len() > b.row_limit() {
-                return Err(ViewError::LimitExceeded);
+                return Err(ViewError::limit_exceeded());
             }
             let template = A::template();
             if template.statics.len() != template.slots.len() + 1 {
-                return Err(ViewError::InvalidContext);
+                return Err(ViewError::invalid_context());
             }
             metadata(template.statics, b)?;
             if b.is_ssr_static() {
                 let mut rows = Vec::new();
                 rows.try_reserve(self.rows.len())
-                    .map_err(|_| ViewError::AllocationRefused)?;
+                    .map_err(|_| ViewError::allocation_refused())?;
                 for (key, row) in &self.rows {
                     b.nodes(5)?;
                     if let RowKey::Text(text) = key {
                         if text.len() > b.limits.binary_bytes {
-                            return Err(ViewError::LimitExceeded);
+                            return Err(ViewError::limit_exceeded());
                         }
                         b.bytes(text.len())?;
                     }
@@ -969,12 +1040,12 @@ impl<A: ComponentAssigns> RenderField for KeyedRows<A> {
             let mut entries = Vec::new();
             entries
                 .try_reserve(self.rows.len())
-                .map_err(|_| ViewError::AllocationRefused)?;
+                .map_err(|_| ViewError::allocation_refused())?;
             for (key, row) in &self.rows {
                 b.nodes(5)?;
                 if let RowKey::Text(text) = key {
                     if text.len() > b.limits.binary_bytes {
-                        return Err(ViewError::LimitExceeded);
+                        return Err(ViewError::limit_exceeded());
                     }
                     b.bytes(text.len())?;
                 }
@@ -996,7 +1067,7 @@ pub(crate) fn metadata(statics: &[&str], b: &ProjectionBudget) -> Result<(), Vie
     b.nodes(statics.len() + 4)?;
     for text in statics {
         if text.len() > b.limits.binary_bytes {
-            return Err(ViewError::LimitExceeded);
+            return Err(ViewError::limit_exceeded());
         }
         b.bytes(text.len())?;
     }
@@ -1010,7 +1081,7 @@ fn prepare<A>(
     view_root: bool,
 ) -> Result<Prepared, ViewError> {
     if template.statics.len() != template.slots.len() + 1 {
-        return Err(ViewError::InvalidContext);
+        return Err(ViewError::invalid_context());
     }
     b.nested(|| {
         metadata(template.statics, b)?;
@@ -1034,14 +1105,14 @@ pub(crate) fn prepare_dynamics<A>(
     let mut result = Vec::new();
     result
         .try_reserve(template.slots.len())
-        .map_err(|_| ViewError::AllocationRefused)?;
+        .map_err(|_| ViewError::allocation_refused())?;
     for slot in template.slots {
         result.push(match (view_root, slot.stream) {
             (true, Some(stream)) => {
                 if stream.context == ContentContext::TextOnly
                     || stream.rows.context != stream.context
                 {
-                    return Err(ViewError::InvalidContext);
+                    return Err(ViewError::invalid_context());
                 }
                 b.nodes(1)?;
                 Dynamic::empty()
@@ -1064,7 +1135,7 @@ pub(crate) fn admit_dynamics(dynamics: &[Dynamic], b: &ProjectionBudget) -> Resu
                 b.nodes(1)?;
                 b.bytes(usize::from(*len))?;
             }
-            DynamicValue::Text(text) => {
+            DynamicValue::Text(text) | DynamicValue::SafeHtml(text) => {
                 b.nodes(1)?;
                 crate::dispatch::admit_text(text, b)?;
             }
@@ -1103,7 +1174,7 @@ pub(crate) fn admit_dynamics(dynamics: &[Dynamic], b: &ProjectionBudget) -> Resu
 }
 
 /// # Errors
-/// Returns [`ViewError::InvalidContext`] for SVG fragments, or the field's render/admission error.
+/// Returns [`crate::ViewErrorKind::InvalidContext`] for SVG fragments, or the field's render/admission error.
 #[doc(hidden)]
 pub fn render_text<T: RenderField>(value: &T, b: &ProjectionBudget) -> Result<Dynamic, ViewError> {
     render_content(value, ContentContext::Html, b)
@@ -1118,7 +1189,7 @@ pub fn render_text<T: RenderField>(value: &T, b: &ProjectionBudget) -> Result<Dy
 /// its insertion.
 ///
 /// # Errors
-/// Returns [`ViewError::InvalidContext`] on structural mismatch, or the field's render/admission error.
+/// Returns [`crate::ViewErrorKind::InvalidContext`] on structural mismatch, or the field's render/admission error.
 #[doc(hidden)]
 pub fn render_content<T: RenderField>(
     value: &T,
@@ -1127,13 +1198,14 @@ pub fn render_content<T: RenderField>(
 ) -> Result<Dynamic, ViewError> {
     let dynamic = value.render(b)?;
     let actual = match &dynamic.0 {
+        DynamicValue::SafeHtml(_) => Some(ContentContext::Html),
         DynamicValue::Rendered(prepared) => Some(prepared.context),
         DynamicValue::Rows(prepared) => Some(prepared.context),
         DynamicValue::StaticRows(prepared) => Some(prepared.context),
         _ => None,
     };
     if actual.is_some_and(|actual| context == ContentContext::TextOnly || actual != context) {
-        Err(ViewError::InvalidContext)
+        Err(ViewError::invalid_context())
     } else {
         Ok(dynamic)
     }
