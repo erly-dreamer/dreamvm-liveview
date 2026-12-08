@@ -1,0 +1,48 @@
+---
+# dreamvm-liveview CI
+#
+# Actions are pinned to full commit SHAs matching dreamvm/.github/workflows/ci.yml.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}"
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out dreamvm-liveview
+        # actions/checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install mise and pinned toolchain
+        # jdx/mise-action v2.4.4
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac
+
+      - name: Cache Cargo build artifacts
+        # Swatinem/rust-cache v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: "${{ github.workspace }} -> ${{ runner.temp }}/dream-liveview-target"
+
+      - name: Run just check
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/dream-liveview-target
+        run: mise exec -- just check
+        working-directory: ${{ github.workspace }}
