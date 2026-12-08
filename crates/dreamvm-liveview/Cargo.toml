@@ -11,6 +11,9 @@ documentation = "https://docs.rs/dreamvm-liveview"
 categories = ["web-programming"]
 keywords = ["beam", "phoenix", "liveview", "elixir"]
 
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
 [package.metadata.dreamvm]
 beam_fixtures = [
     "fixtures/Elixir.DreamVM.LiveView.beam",
