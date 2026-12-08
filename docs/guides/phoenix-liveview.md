@@ -5,7 +5,7 @@ HTTP/2, TLS, and distribution) as BEAM code, and also ships `dreamvm-liveview`
 so you can write typed LiveViews in Rust that execute directly on Phoenix's
 LiveView channel process through `use DreamVM.LiveView`.
 
-See [the Phoenix and Rust LiveView example](../../examples/10-phoenix-rust-liveview/README.md)
+See [the Phoenix and Rust LiveView example](../../examples/phoenix-rust-liveview/README.md)
 for a runnable live service-health dashboard combining Phoenix with Rust views,
 `heex!`, `heex_svg!`, `KeyedRows`, and PubSub. For exact template
 allowlists, phase budgets, and `InternalRoute` rules, read the
@@ -374,7 +374,7 @@ Inside a `dreamvm.toml` Phoenix project, start the interactive development loop
 with:
 
 ```console
-cd examples/10-phoenix-rust-liveview
+cd examples/phoenix-rust-liveview
 dreamvm dev
 ```
 
@@ -383,15 +383,16 @@ Rust LiveView crates, starts Phoenix, and reloads Elixir, HEEx, and Rust edits
 together. For production deployment, assemble one executable with
 `dreamvm build --locked` (producing `build/<project.name>`) or run an existing
 Mix release tree as described in the
-[deployment reference](../reference/operations/deployment.md).
+[deployment reference](https://github.com/erly-dreamer/dreamvm/blob/main/docs/reference/operations/deployment.md).
 
 Use a release build of `dreamvm` (`cargo build --release -p dreamvm-cli`, see
-[Install DREAM](install.md)) for Phoenix projects. A debug build compiles
+[Install DREAM](https://github.com/erly-dreamer/dreamvm/blob/main/docs/guides/install.md)) for Phoenix projects. A debug build compiles
 Phoenix and its dependencies very slowly, so the first `dreamvm dev` or
 `dreamvm build` can take many minutes.
 
-To verify DREAM's Elixir Phoenix acceptance suite (HTTP/2, TLS, LiveView
-WebSockets, Channels, PubSub, Presence, and multi-node clusters):
+The Elixir Phoenix acceptance suite in the DreamVM checkout covers HTTP/2,
+TLS, LiveView WebSockets, Channels, PubSub, Presence, and multi-node clusters.
+Run the following recipes from that checkout.
 
 ```console
 just acceptance-fixtures
@@ -404,8 +405,8 @@ compares a Rust LiveView's wire output and browser behavior with stock Phoenix.
 
 ## Related reading
 
-- [Phoenix and Rust LiveView example](../../examples/10-phoenix-rust-liveview/README.md)
+- [Phoenix and Rust LiveView example](../../examples/phoenix-rust-liveview/README.md)
 - [Phoenix LiveView Rust SDK reference](../reference/rust-sdk/liveview.md)
-- [Interactive development and hot reload](dev-workflow-and-hot-reload.md)
-- [Test from BEAM](testing-from-beam.md) for running acceptance suites
-- [DREAM features](../features.md) and [Known limitations](../reference/known-limitations.md)
+- [Interactive development and hot reload](https://github.com/erly-dreamer/dreamvm/blob/main/docs/guides/dev-workflow-and-hot-reload.md)
+- [Test from BEAM](https://github.com/erly-dreamer/dreamvm/blob/main/docs/guides/testing-from-beam.md) for running acceptance suites
+- [DREAM features](https://github.com/erly-dreamer/dreamvm/blob/main/docs/features.md) and [Known limitations](https://github.com/erly-dreamer/dreamvm/blob/main/docs/reference/known-limitations.md)

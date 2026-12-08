@@ -1,4 +1,4 @@
-# Example 10: Phoenix and Rust LiveView
+# Phoenix and Rust LiveView
 
 ## The Everyday Problem
 
@@ -107,17 +107,27 @@ loads it into the VM before Mix starts, together with the
 
 ## Run and Test
 
+Follow the [workspace setup](../../README.md#develop-from-source), then put a
+release build of the DreamVM CLI on `PATH`. Build it from the sibling DreamVM
+checkout using the same external target directory.
+
 ```bash
-cd examples/10-phoenix-rust-liveview
-dreamvm run
-dreamvm test
+mise exec -- cargo build --manifest-path ../dreamvm/Cargo.toml --release --locked -p dreamvm-cli
+export PATH="$CARGO_TARGET_DIR/release:$PATH"
+```
+
+Run and test the dashboard from the example directory.
+
+```bash
+cd examples/phoenix-rust-liveview
+mise exec -- dreamvm run
+mise exec -- dreamvm test
 ```
 
 The first run fetches the Hex packages in `mix.lock` and compiles Phoenix on
 DREAM, once for `dreamvm run` and once more for `dreamvm test`, which use
-different Mix environments. Use a release build of `dreamvm`
-(`cargo build --release -p dreamvm-cli`); a debug build compiles Phoenix very
-slowly. Expected output from `dreamvm run`:
+different Mix environments. A release build makes the first Phoenix compile
+faster. Expected output from `dreamvm run`:
 
 ```text
 Step 1: mounted with ["checkout-api", "search", "<edge & auth>"], 24 SVG bars
@@ -132,13 +142,15 @@ Step 4: a 420 ms sample for search pushed pulse-updated %{"p99_ms" => 420, "serv
 
 ```bash
 cd native/pulse_views
-cargo test
+mise exec -- cargo test
 ```
 
 ### Try It Live
 
+Start the dev server from the example directory.
+
 ```bash
-dreamvm dev
+mise exec -- dreamvm dev
 ```
 
 `dreamvm dev` builds the Rust crate, then runs `mix phx.server` with an IEx

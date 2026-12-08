@@ -1,5 +1,5 @@
 //! Test-only real Phoenix callbacks; application facts stay in captured services.
-use super::{ClusterPki, Duration, Instant, WsClient, attribute, decode_base64, frame, tls_client};
+use super::{Duration, HttpsPki, Instant, WsClient, attribute, decode_base64, frame, tls_client};
 use dreamvm::bif::BifCallError;
 use dreamvm::embed::{BeamEnvironment, SchedulerTopology};
 use dreamvm::imports::beam_module;
@@ -388,7 +388,7 @@ mod erlang {
 }
 
 /// Starts the Phoenix application on one scheduler and returns its HTTPS port.
-pub(super) fn boot(configure: impl FnOnce(VmConfig) -> VmConfig) -> (Vm, u16, ClusterPki) {
+pub(super) fn boot(configure: impl FnOnce(VmConfig) -> VmConfig) -> (Vm, u16, HttpsPki) {
     let root = PathBuf::from(
         std::env::var_os("DREAMVM_LIVEVIEW_PARITY_BEAM_ROOT").expect(
             "prepare locked MIX_ENV=test parity fixture and set DREAMVM_LIVEVIEW_PARITY_BEAM_ROOT",
@@ -396,7 +396,7 @@ pub(super) fn boot(configure: impl FnOnce(VmConfig) -> VmConfig) -> (Vm, u16, Cl
     );
     let otp = OtpInstallation::discover().unwrap();
     let elixir = ElixirInstallation::discover().unwrap();
-    let pki = ClusterPki::generate("host-contract", 0);
+    let pki = HttpsPki::generate("host-contract");
     let environment = BeamEnvironment::from_pairs([
         ("TOKENBOARD_PORT", "0".into()),
         (
@@ -423,7 +423,7 @@ pub(super) fn boot(configure: impl FnOnce(VmConfig) -> VmConfig) -> (Vm, u16, Cl
 }
 
 /// The page Phoenix serves before the socket connects.
-pub(super) async fn dead_render(port: u16, pki: &ClusterPki, path: &str) -> String {
+pub(super) async fn dead_render(port: u16, pki: &HttpsPki, path: &str) -> String {
     let response = tls_client::https_get(
         port,
         path,
@@ -440,7 +440,7 @@ pub(super) async fn dead_render(port: u16, pki: &ClusterPki, path: &str) -> Stri
 /// Connects the page in `html` and sends its join, without awaiting the reply.
 pub(super) async fn send_join(
     port: u16,
-    pki: &ClusterPki,
+    pki: &HttpsPki,
     path: &str,
     html: &str,
 ) -> (WsClient, String) {
@@ -464,7 +464,7 @@ struct Fixture {
     facts: [Arc<Mutex<Facts>>; 2],
     observed: mpsc::Receiver<Observed>,
     port: u16,
-    pki: ClusterPki,
+    pki: HttpsPki,
 }
 impl Fixture {
     fn start() -> Self {

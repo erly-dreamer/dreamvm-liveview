@@ -7,14 +7,26 @@ edition = "2024"
 publish = false
 
 [dependencies]
-dreamvm = { path = "../../crates/dreamvm" }
+dreamvm = "=0.1.0-dev"
 dreamvm-liveview = { path = "../../crates/dreamvm-liveview" }
 
 [dev-dependencies]
-dreamvm = { path = "../../crates/dreamvm", features = ["dev-reload"] }
-dreamvm-acceptance = { path = "../../crates/dreamvm-acceptance" }
-dreamvm-host-runtime = { path = "../../crates/dreamvm-host-runtime", default-features = false, features = ["dev-reload-builder"] }
-dreamvm-test = { path = "../../crates/dreamvm-test", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
+dreamvm = { version = "=0.1.0-dev", features = ["dev-reload"] }
+dreamvm-host-runtime = { version = "=0.1.0-dev", default-features = false, features = ["dev-reload-builder"] }
+dreamvm-test = { version = "=0.1.0-dev", default-features = false }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12", "logging"] }
+rustls-pemfile = "2"
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Cargo reads patches from the root of this standalone harness.
+[patch.crates-io]
+dreamvm = { path = "../../../dreamvm/crates/dreamvm" }
+dreamvm-host-runtime = { path = "../../../dreamvm/crates/dreamvm-host-runtime" }
+dreamvm-test = { path = "../../../dreamvm/crates/dreamvm-test" }

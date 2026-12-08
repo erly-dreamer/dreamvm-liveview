@@ -1,0 +1,6 @@
+/target/
+_build/
+deps/
+.dreamvm/
+build/
+erl_crash.dump*

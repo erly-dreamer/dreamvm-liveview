@@ -7,11 +7,11 @@ projection, typed callbacks, and contextual template rendering.
 
 For a task-oriented walkthrough, read the
 [Phoenix and LiveView guide](../../guides/phoenix-liveview.md) and inspect the
-runnable [Phoenix and Rust LiveView example](../../../examples/10-phoenix-rust-liveview/).
+runnable [Phoenix and Rust LiveView example](../../../examples/phoenix-rust-liveview/).
 
 ## Framework compatibility
 
-The [Phoenix and Rust LiveView example](../../../examples/10-phoenix-rust-liveview/)
+The [Phoenix and Rust LiveView example](../../../examples/phoenix-rust-liveview/)
 runs **Phoenix 1.8.17** and **Phoenix LiveView 1.1.34**; start new applications
 from those patched releases. The shipped companion adapter
 (`dreamvm_liveview::adapter::{ADAPTER_EX, LIVEVIEW_BEAM, ADAPTER_BEAM}`,
@@ -344,6 +344,6 @@ any other shape reports a generic `WrongType`.
 ## Related reading
 
 - [Phoenix and LiveView guide](../../guides/phoenix-liveview.md)
-- [Phoenix and Rust LiveView example](../../../examples/10-phoenix-rust-liveview/)
-- [Write Rust functions that BEAM code can call](native-functions.md)
-- [Build a mixed Rust and BEAM application](assembly.md)
+- [Phoenix and Rust LiveView example](../../../examples/phoenix-rust-liveview/)
+- [Write Rust functions that BEAM code can call](https://github.com/erly-dreamer/dreamvm/blob/main/docs/reference/rust-sdk/native-functions.md)
+- [Build a mixed Rust and BEAM application](https://github.com/erly-dreamer/dreamvm/blob/main/docs/reference/rust-sdk/assembly.md)

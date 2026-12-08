@@ -116,7 +116,11 @@ fn assert_only_the_opted_in_vm_serves_leaves(dev: &Vm, plain: &Vm, render_gen: u
 #[test]
 fn leaf_callbacks_await_on_the_phoenix_process() {
     let scratch = tempfile::tempdir().unwrap();
-    let leaves = leaf::Leaves::new("..".as_ref(), scratch.path(), "lifecycle");
+    let leaves = leaf::Leaves::new(
+        env!("CARGO_MANIFEST_DIR").as_ref(),
+        scratch.path(),
+        "lifecycle",
+    );
     let vm = Vm::start_blocking(VmConfig::new().enable_dev_reload()).unwrap();
     let lifecycle = [
         ("lib.rs", "pub mod protocol;\npub mod view;\n"),

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/dreamvm-liveview", "crates/dreamvm-liveview-macro"]
+exclude = ["acceptance/liveview_parity", "examples/phoenix-rust-liveview"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/erly-dreamer/dreamvm-liveview"
+
+[workspace.dependencies]
+dreamvm-liveview-macro = { path = "crates/dreamvm-liveview-macro", version = "0.1.0" }
+heck = "0.5"
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+quote = "1"
+proc-macro2 = "1"
+inventory = "0.3"
+tempfile = "3"
+trybuild = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dreamvm_dev_reload)'] }
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Resolve the pre-release DreamVM SDK from a sibling checkout until publication.
+[patch.crates-io]
+dreamvm = { path = "../dreamvm/crates/dreamvm" }
+dreamvm-host-runtime = { path = "../dreamvm/crates/dreamvm-host-runtime" }
+erly-beam = { path = "../dreamvm/crates/erly-beam" }

@@ -1,0 +1,12 @@
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }
+fail-fast = false
+
+# The leaf tests share one Cargo target and serialize its cold builds.
+[test-groups.liveview-leaf-builds]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'test(leaf_views_reload_independently_and_keep_old_render_closures) | test(leaf_callbacks_await_on_the_phoenix_process)'
+test-group = 'liveview-leaf-builds'
+slow-timeout = { period = "60s", terminate-after = 6 }

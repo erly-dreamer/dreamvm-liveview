@@ -24,15 +24,21 @@ long-poll, and headless Chromium (Playwright) transports.
 - `tests/liveview_browser.rs` and `tests/structural_browser.cjs`: real
   LiveSocket browser qualification across WebSocket and long-poll transports via
   Playwright and Chromium.
+- `tests/support/` holds the loopback TLS, HTTPS, WebSocket, and certificate
+  helpers.
 - `beam/`: self-contained Phoenix Mix project (`lib/tokenboard/` and
   `test_support/` stock LiveView counterparts compiled under `MIX_ENV=test`).
 
 ## Run
 
-Compile all binaries and test targets without starting Phoenix:
+Follow the [workspace setup](../../README.md#develop-from-source). Cargo builds
+the DREAM host as the `dreamvm-liveview-parity` binary for the wire and browser
+tests.
+
+Use the lint recipe to check the host and test targets.
 
 ```console
-just liveview-parity-check
+mise exec -- just liveview-parity-check
 ```
 
 Prepare the locked `MIX_ENV=test` Phoenix beam tree in a dedicated build and
@@ -41,8 +47,22 @@ Hex cache when seeded, exporting `DREAMVM_LIVEVIEW_PARITY_BEAM_ROOT`) and run
 the browser-free wire and host-contract parity suite:
 
 ```console
-just liveview-parity
+mise exec -- just liveview-parity
 ```
+
+### Flash and stream
+
+The flash and stream recipes check the adapter on LiveView 1.1.30 and 1.2.14.
+
+```console
+mise exec -- just liveview-flash-parity
+mise exec -- just liveview-stream-parity
+```
+
+The 1.2.14 fixture uses the LiveView lock entry from DreamVM's
+`acceptance/phoenix_app/mix.lock`. Set `DREAMVM_REPO_DIR` to an alternate
+checkout to read that lock entry there. The default is `../../../dreamvm`
+relative to this harness.
 
 ### Browser Qualification Prerequisites (`just liveview-parity-browser`)
 
@@ -57,5 +77,5 @@ Run the browser qualification suite with:
 ```console
 export DREAMVM_PLAYWRIGHT_MODULE="/path/to/playwright"
 export DREAMVM_CHROMIUM="/path/to/chromium"
-just liveview-parity-browser
+mise exec -- just liveview-parity-browser
 ```

@@ -247,7 +247,11 @@ fn refused(result: Result<DevCrateReloadReport, DevReloadError>, why: &str) {
 #[test]
 fn leaf_views_reload_independently_and_keep_old_render_closures() {
     let scratch = tempfile::tempdir().unwrap();
-    let leaves = leaf::Leaves::new("..".as_ref(), scratch.path(), "reload");
+    let leaves = leaf::Leaves::new(
+        env!("CARGO_MANIFEST_DIR").as_ref(),
+        scratch.path(),
+        "reload",
+    );
     let vm = Vm::start_blocking(VmConfig::new().enable_dev_reload()).unwrap();
 
     // Loading other crates leaves each crate's views in service.
@@ -399,7 +403,7 @@ fn same_named_crates_in_two_registries_stay_apart(
     leaves: &leaf::Leaves,
     scratch: &std::path::Path,
 ) {
-    let other = leaf::Leaves::new("..".as_ref(), scratch, "other");
+    let other = leaf::Leaves::new(env!("CARGO_MANIFEST_DIR").as_ref(), scratch, "other");
     let source = views(&[("alpha", "count")]);
     let taken = other.load("lv_alpha", &[("lib.rs", &source)]);
     refused(taken, "a different crate named `lv_alpha`");

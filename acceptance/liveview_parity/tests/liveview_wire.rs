@@ -5,15 +5,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use dreamvm_acceptance::https as tls_client;
-use dreamvm_acceptance::pki::ClusterPki;
-use dreamvm_acceptance::ws::{WsClient, WsOpcode, open_tls};
 use dreamvm_test::toolchain::{ElixirInstallation, OtpInstallation};
+use https as tls_client;
+use pki::HttpsPki;
 use serde_json::{Value, json};
+use ws::{WsClient, WsOpcode, open_tls};
 
 mod host_contract;
+#[path = "support/https.rs"]
+mod https;
 mod leaf_contract;
+#[path = "support/pki.rs"]
+mod pki;
 mod server_harness;
+#[path = "support/ws.rs"]
+mod ws;
 
 use server_harness::{Server, ebins};
 
@@ -103,13 +109,7 @@ async fn event(
     assert_eq!(reply[4]["status"], "ok");
     reply[4]["response"]["diff"].clone()
 }
-async fn exercise(
-    server: &mut Server,
-    stock: bool,
-    port: u16,
-    pki: &ClusterPki,
-    deadline: Instant,
-) {
+async fn exercise(server: &mut Server, stock: bool, port: u16, pki: &HttpsPki, deadline: Instant) {
     server.line("READY", deadline);
     let path = if stock { "/stock" } else { "/" };
     for (asset, global) in [
@@ -267,7 +267,7 @@ fn rust_counter_matches_stock_phoenix_http_websocket_and_channel_lifecycle() {
     );
     let otp = OtpInstallation::discover().unwrap();
     let elixir = ElixirInstallation::discover().unwrap();
-    let pki = ClusterPki::generate("tokenboard", 0);
+    let pki = HttpsPki::generate("tokenboard");
     let deadline = Instant::now() + Duration::from_secs(120);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     // Exercise the independent stock view first, then the actual Rust route.
@@ -306,7 +306,7 @@ async fn structure_join(
     stock: bool,
     port: u16,
     path: &str,
-    pki: &ClusterPki,
+    pki: &HttpsPki,
     deadline: Instant,
 ) -> (WsClient, String, String) {
     let response = tls_client::https_get(
@@ -421,7 +421,7 @@ async fn structure_exercise(
     server: &mut Server,
     stock: bool,
     port: u16,
-    pki: &ClusterPki,
+    pki: &HttpsPki,
     deadline: Instant,
 ) -> Vec<String> {
     server.line("READY", deadline);
@@ -561,7 +561,7 @@ fn structural_rust_matches_independent_heex_attrs_rows_forms_host_and_navigation
     );
     let otp = OtpInstallation::discover().unwrap();
     let elixir = ElixirInstallation::discover().unwrap();
-    let pki = ClusterPki::generate("tokenboard-structural", 0);
+    let pki = HttpsPki::generate("tokenboard-structural");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut oracle: Option<Vec<String>> = None;
@@ -614,7 +614,7 @@ fn stalled_tls_quit_preserves_stock_close_allowance_and_vm_deadline() {
     );
     let otp = OtpInstallation::discover().unwrap();
     let elixir = ElixirInstallation::discover().unwrap();
-    let pki = ClusterPki::generate("tokenboard-tls-close", 0);
+    let pki = HttpsPki::generate("tokenboard-tls-close");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     for stock in [true, false] {
@@ -667,7 +667,7 @@ async fn quit_with_stalled_tls_transports(
     stock: bool,
     port: u16,
     path: &str,
-    pki: &ClusterPki,
+    pki: &HttpsPki,
     deadline: Instant,
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

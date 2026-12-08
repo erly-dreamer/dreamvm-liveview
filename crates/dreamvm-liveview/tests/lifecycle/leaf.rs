@@ -8,8 +8,10 @@ use dreamvm_host_runtime::dev_reload::{
 };
 
 pub struct Leaves {
-    /// The workspace's `crates` directory.
-    crates: PathBuf,
+    /// DreamVM SDK sources supplied by the host.
+    sdk_crates: PathBuf,
+    /// The LiveView crate built into the leaf.
+    liveview: PathBuf,
     /// Cargo artifacts, shared by every instance.
     target: PathBuf,
     project: PathBuf,
@@ -18,11 +20,21 @@ pub struct Leaves {
 
 impl Leaves {
     /// The leaf crates of one project, loaded by a registry of their own.
-    /// `crates` is the workspace directory holding the SDK crates.
-    pub fn new(crates: &Path, scratch: &Path, project: &str) -> Self {
+    pub fn new(liveview: &Path, scratch: &Path, project: &str) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("liveview-leaves");
+        let liveview = liveview.canonicalize().unwrap();
+        let sdk_crates = std::env::var_os("DREAMVM_DEV_CRATES_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| liveview.join("../../../dreamvm/crates"));
+        let sdk_crates = sdk_crates.canonicalize().unwrap_or_else(|error| {
+            panic!(
+                "cannot open DreamVM SDK at {}: {error}",
+                sdk_crates.display()
+            )
+        });
         Self {
-            crates: crates.canonicalize().unwrap(),
+            sdk_crates,
+            liveview,
             target: root.join("target"),
             project: root.join(project),
             registry: DevReloadRegistry::new(scratch.join(project)),
@@ -53,8 +65,8 @@ impl Leaves {
             "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\ndreamvm = {{ path = {:?}, default-features = false }}\n\
              dreamvm-liveview = {{ path = {:?} }}\n",
-            self.crates.join("dreamvm"),
-            self.crates.join("dreamvm-liveview"),
+            self.sdk_crates.join("dreamvm"),
+            self.liveview,
         );
         std::fs::write(&manifest, text).unwrap();
         for (file, source) in files {
@@ -63,7 +75,7 @@ impl Leaves {
         let leaf = parse_leaf_manifest(&manifest).unwrap().unwrap();
         let cdylib = build_dev_leaf_cdylib(
             &leaf,
-            &self.crates,
+            &self.sdk_crates,
             &self.project.join("work"),
             &self.target,
         )

@@ -1,14 +1,17 @@
 //! Real Chromium / Playwright LiveSocket qualification across stock Phoenix and DREAM.
 #![forbid(unsafe_code)]
 
+#[expect(dead_code, reason = "Chromium handles trust for the loopback fixture")]
+#[path = "support/pki.rs"]
+mod pki;
 mod server_harness;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use dreamvm_acceptance::pki::ClusterPki;
 use dreamvm_test::toolchain::{ElixirInstallation, OtpInstallation};
+use pki::HttpsPki;
 use server_harness::{Server, ebins};
 
 #[test]
@@ -24,7 +27,7 @@ fn structural_browser_preserves_keyed_focus_dirty_forms_and_real_navigation() {
         .expect("set DREAMVM_CHROMIUM to an installed Chromium executable");
     let otp = OtpInstallation::discover().unwrap();
     let elixir = ElixirInstallation::discover().unwrap();
-    let pki = ClusterPki::generate("tokenboard-browser", 0);
+    let pki = HttpsPki::generate("tokenboard-browser");
     let deadline = Instant::now() + Duration::from_secs(240);
     for (stock, mode) in [
         (true, "websocket"),

@@ -8,5 +8,11 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
-dreamvm = { path = "../../../../crates/dreamvm" }
+dreamvm = "=0.1.0-dev"
 dreamvm-liveview = { path = "../../../../crates/dreamvm-liveview" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[patch.crates-io]
+dreamvm = { path = "../../../../../dreamvm/crates/dreamvm" }

@@ -784,19 +784,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dreamvm-acceptance"
-version = "0.1.0-dev"
-dependencies = [
- "rcgen",
- "rustls",
- "rustls-pemfile",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
 name = "dreamvm-alloc"
 version = "0.1.0-dev"
 dependencies = [
@@ -1128,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "dreamvm-liveview"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "dreamvm",
  "dreamvm-liveview-macro",
@@ -1137,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "dreamvm-liveview-macro"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1150,13 +1137,16 @@ name = "dreamvm-liveview-parity"
 version = "0.0.0"
 dependencies = [
  "dreamvm",
- "dreamvm-acceptance",
  "dreamvm-host-runtime",
  "dreamvm-liveview",
  "dreamvm-test",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

@@ -12,7 +12,7 @@ use dreamvm_host_runtime::dev_reload::DevReloadRegistry;
 use serde_json::{Value, json};
 
 use super::host_contract::{boot, dead_render, pubsub_name, send_join};
-use super::{ClusterPki, WsClient, event, frame};
+use super::{HttpsPki, WsClient, event, frame};
 
 #[path = "../../../../crates/dreamvm-liveview/tests/lifecycle/leaf.rs"]
 mod leaf;
@@ -59,7 +59,7 @@ fn load(leaves: &leaf::Leaves, field: &str, count: &str) {
     leaves.load("lv_contract", &[("lib.rs", &source)]).unwrap();
 }
 
-async fn join(port: u16, pki: &ClusterPki) -> (WsClient, String, Value) {
+async fn join(port: u16, pki: &HttpsPki) -> (WsClient, String, Value) {
     let html = dead_render(port, pki, "/leaf").await;
     let (mut ws, topic) = send_join(port, pki, "/leaf", &html).await;
     let joined = frame(&mut ws, Some("1"), "phx_reply", soon()).await;
@@ -74,8 +74,8 @@ fn leaf_callbacks_and_reloads_keep_phoenix_diffs_correct() {
         return;
     }
     let scratch = tempfile::tempdir().unwrap();
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
-    let leaves = leaf::Leaves::new(&crates, scratch.path(), "parity");
+    let liveview = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/dreamvm-liveview");
+    let leaves = leaf::Leaves::new(&liveview, scratch.path(), "parity");
     load(&leaves, "count", "count");
     let (vm, port, pki) = boot(VmConfig::enable_dev_reload);
     let (callers, waiting) = mpsc::channel();
