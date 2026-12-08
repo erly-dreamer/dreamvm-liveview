@@ -8,5 +8,3 @@
 pub mod components;
 pub mod dashboard_view;
 pub mod telemetry_service;
-
-dreamvm_liveview::register_live_view!(dashboard_view::PulseDashboard);

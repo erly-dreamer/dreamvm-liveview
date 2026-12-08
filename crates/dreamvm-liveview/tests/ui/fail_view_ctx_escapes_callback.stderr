@@ -1,12 +1,12 @@
 error[E0521]: borrowed data escapes outside of associated function
-  --> tests/ui/fail_view_ctx_escapes_callback.rs:34:9
+  --> tests/ui/fail_view_ctx_escapes_callback.rs:36:9
    |
-32 |         ctx: &mut ViewCtx<'_>,
+34 |         ctx: &mut ViewCtx<'_>,
    |         ---  - let's call the lifetime of this reference `'1`
    |         |
    |         `ctx` is only valid in the associated function body
-33 |     ) -> Result<ViewReady<Page>, LiveViewError> {
-34 |         std::thread::spawn(move || ctx.pid());
+35 |     ) -> Result<ViewReady<Page>, LiveViewError> {
+36 |         std::thread::spawn(move || ctx.pid());
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |         |
    |         `ctx` escapes the associated function body here
@@ -22,14 +22,14 @@ note: `'static` lifetime requirement from `spawn` introduced here
    = note: lifetime requirement introduced here
 
 error[E0521]: borrowed data escapes outside of associated function
-  --> tests/ui/fail_view_ctx_escapes_callback.rs:34:9
+  --> tests/ui/fail_view_ctx_escapes_callback.rs:36:9
    |
-32 |         ctx: &mut ViewCtx<'_>,
+34 |         ctx: &mut ViewCtx<'_>,
    |         ---               -- let's call the lifetime of this reference `'2`
    |         |
    |         `ctx` is only valid in the associated function body
-33 |     ) -> Result<ViewReady<Page>, LiveViewError> {
-34 |         std::thread::spawn(move || ctx.pid());
+35 |     ) -> Result<ViewReady<Page>, LiveViewError> {
+36 |         std::thread::spawn(move || ctx.pid());
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |         |
    |         `ctx` escapes the associated function body here

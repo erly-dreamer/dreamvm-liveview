@@ -499,6 +499,22 @@ async fn structure_exercise(
     .await;
     snapshots.push(structure_snapshot(server, &owner, deadline));
     assert!(snapshots[9].contains("id=\"route\">details</div>"));
+    structure_event(
+        &mut ws,
+        &topic,
+        "textarea",
+        "update_textarea",
+        json!({}),
+        false,
+        false,
+        deadline,
+    )
+    .await;
+    let patched_textarea = structure_snapshot(server, &owner, deadline);
+    assert!(
+        patched_textarea.contains("\n\n&lt;/textarea&gt;&lt;b&gt;patched&lt;/b&gt;</textarea>")
+    );
+    snapshots.push(patched_textarea);
     let response = structure_event(
         &mut ws,
         &topic,

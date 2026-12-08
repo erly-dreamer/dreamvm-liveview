@@ -188,7 +188,6 @@ fn append_tag(out: &mut String, tag: &'static str, b: &ProjectionBudget) -> Resu
 
 fn append_escaped(out: &mut String, text: &str, b: &ProjectionBudget) -> Result<(), ViewError> {
     let escaped = escape_bounded(text, b)?;
-    b.bytes(escaped.len())?;
     append(out, &escaped, b)
 }
 
@@ -207,5 +206,27 @@ impl RenderField for SafeFragment {
         let mut output = String::new();
         self.render_into(&mut output, b)?;
         Ok(Dynamic(DynamicValue::SafeHtml(output)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    #[test]
+    fn escaped_fragment_charges_each_output_byte_once() {
+        let fragment = SafeFragment::emphasis("<&").expect("valid fragment");
+        let expected = "<em>&lt;&amp;</em>";
+        let budget = ProjectionBudget::new(Limits {
+            bytes: expected.len(),
+            ..Limits::default()
+        });
+        let mut output = String::new();
+        fragment
+            .render_into(&mut output, &budget)
+            .expect("exact byte budget");
+        assert_eq!(output, expected);
+        assert_eq!(budget.remaining_bytes(), 0);
     }
 }

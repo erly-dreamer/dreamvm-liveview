@@ -6,8 +6,33 @@ use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 mod beam_codec;
+mod live_view;
 
 use syn::{Data, DeriveInput, Fields, LitStr, Token, Type, parse_macro_input};
+
+/// Implement and register a `LiveView` from an inherent impl.
+///
+/// Declare `render() -> &'static Template<Assigns>` and `mount(input, ctx)`.
+/// Use `name = "view_name"` or an inherent `const NAME` to name the view.
+/// Optional `params`, `session`, and `connect_params` types define the mount
+/// input in that order. One declaration yields a single value and multiple
+/// declarations yield a tuple. With zero declarations the input is `()`.
+/// The connect value is `Option<C>`, decoded only when connected.
+///
+/// An optional `handle_params(input, route, assigns, ctx)` receives the
+/// `route_params` type, or `()`. A synchronous handler uses `MountCtx`.
+/// An async handler uses `ViewCtx`. Event and info types come from the first
+/// arguments of the respective async callbacks.
+#[proc_macro_attribute]
+pub fn live_view(args: TokenStream, input: TokenStream) -> TokenStream {
+    let mut options = live_view::Args::default();
+    let parser = syn::meta::parser(|meta| options.parse(meta));
+    parse_macro_input!(args with parser);
+    let item = parse_macro_input!(input as syn::ItemImpl);
+    live_view::expand(options, item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 struct TemplateInput {
     assigns: Type,
@@ -965,7 +990,7 @@ fn attribute_context(element: &str, name: &str, svg: bool) -> Result<Context, St
     {
         return Ok(Context::Boolean);
     }
-    if matches!(lower.as_str(), "href" | "xlink:href") {
+    if lower == "href" || (svg && lower == "xlink:href") {
         return Ok(if svg && element != "a" {
             Context::SvgFragment
         } else {
@@ -1776,19 +1801,19 @@ fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             Ok(quote! {
                 #codec
                 impl ::dreamvm_liveview::Field for #name {
-                    fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
+                    fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
                         if !value.is_map().map_err(|_| ::dreamvm_liveview::ViewError::projection_refused())? {
-                            return Err(::dreamvm_liveview::ViewError::invalid_field());
+                            return ::core::result::Result::Err(::dreamvm_liveview::ViewError::invalid_field());
                         }
                         budget.nested(|| {
-                            Ok(Self { #(#fields: ::dreamvm_liveview::__private::read_named_field(&value, #keys, budget)?),* })
+                            ::core::result::Result::Ok(Self { #(#fields: ::dreamvm_liveview::__private::read_named_field(&value, #keys, budget)?),* })
                         })
                     }
-                    fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
+                    fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
                         let fields = budget.nested(|| {
-                            Ok(vec![#(::dreamvm_liveview::__private::write_named_field(#keys, &self.#fields, budget)?),*])
+                            ::core::result::Result::Ok(::std::vec![#(::dreamvm_liveview::__private::write_named_field(#keys, &self.#fields, budget)?),*])
                         })?;
-                        Ok(::dreamvm_liveview::Value::Record(fields))
+                        ::core::result::Result::Ok(::dreamvm_liveview::Value::Record(fields))
                     }
                 }
             })
@@ -1805,14 +1830,14 @@ fn derive_field(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             Ok(quote! {
                 #codec
                 impl ::dreamvm_liveview::Field for #name {
-                    fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
+                    fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
                         let tag = ::dreamvm_liveview::__private::enum_tag(&value, budget)?;
                         match tag.as_str() {
                             #(#read_arms,)*
-                            _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
+                            _ => ::core::result::Result::Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
                         }
                     }
-                    fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
+                    fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
                         let _ = budget;
                         #write
                     }
@@ -1889,11 +1914,11 @@ fn collect_enum_arms(
                 if with_browser {
                     browser_arms.push(quote!(#key => {
                         payload.ensure_map()?;
-                        Ok(Self::#ident)
+                        ::core::result::Result::Ok(Self::#ident)
                     }));
                 }
-                read_arms.push(quote!(#key => { ::dreamvm_liveview::__private::enum_unit(&value, budget)?; Ok(Self::#ident) }));
-                write_arms.push(quote!(Self::#ident => { budget.nodes(1)?; budget.bytes(#key.len())?; Ok(::dreamvm_liveview::Value::Atom(#key)) }));
+                read_arms.push(quote!(#key => { ::dreamvm_liveview::__private::enum_unit(&value, budget)?; ::core::result::Result::Ok(Self::#ident) }));
+                write_arms.push(quote!(Self::#ident => { budget.nodes(1)?; budget.bytes(#key.len())?; ::core::result::Result::Ok(::dreamvm_liveview::Value::Atom(#key)) }));
             }
             Fields::Named(fields) => {
                 for field in &fields.named {
@@ -1921,17 +1946,17 @@ fn collect_enum_arms(
                 if with_browser {
                     browser_arms.push(quote!(#key => {
                         payload.ensure_map()?;
-                        budget.nested(|| Ok(Self::#ident { #(#fields: payload.get_with_budget(#keys, budget).map_err(|err| err.with_field(#keys))?),* }))
+                        budget.nested(|| ::core::result::Result::Ok(Self::#ident { #(#fields: payload.get_with_budget(#keys, budget).map_err(|err| err.with_field(#keys))?),* }))
                     }));
                 }
-                read_arms.push(quote!(#key => { ::dreamvm_liveview::__private::enum_record(&value, budget)?; budget.nested(|| budget.nested(|| Ok(Self::#ident { #(#fields: ::dreamvm_liveview::__private::enum_field(&value, #keys, budget)?),* }))) }));
+                read_arms.push(quote!(#key => { ::dreamvm_liveview::__private::enum_record(&value, budget)?; budget.nested(|| budget.nested(|| ::core::result::Result::Ok(Self::#ident { #(#fields: ::dreamvm_liveview::__private::enum_field(&value, #keys, budget)?),* }))) }));
                 write_arms.push(quote!(Self::#ident { #(#fields),* } => budget.nested(|| {
                     budget.nodes(1)?;
                     budget.bytes(#key.len())?;
                     let record = budget.nested(|| {
-                        Ok(::dreamvm_liveview::Value::Record(vec![#(::dreamvm_liveview::__private::write_named_field(#keys, #fields, budget)?),*]))
+                        ::core::result::Result::Ok(::dreamvm_liveview::Value::Record(::std::vec![#(::dreamvm_liveview::__private::write_named_field(#keys, #fields, budget)?),*]))
                     })?;
-                    Ok(::dreamvm_liveview::Value::Tuple(vec![::dreamvm_liveview::Value::Atom(#key), record]))
+                    ::core::result::Result::Ok(::dreamvm_liveview::Value::Tuple(::std::vec![::dreamvm_liveview::Value::Atom(#key), record]))
                 })));
             }
             Fields::Unnamed(_) => {
@@ -1989,20 +2014,20 @@ fn derive_event(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     Ok(quote! {
         impl ::dreamvm_liveview::LiveEvent for #name {
             const EVENT_NAMES: &'static [&'static str] = &[#(#event_names),*];
-            fn decode(name: &str, payload: ::dreamvm_liveview::Payload<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
+            fn decode(name: &str, payload: ::dreamvm_liveview::Payload<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
                 let _ = (&payload, &budget);
-                match name { #(#browser_arms,)* _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(name)) }
+                match name { #(#browser_arms,)* _ => ::core::result::Result::Err(::dreamvm_liveview::ViewError::unknown_event_named(name)) }
             }
         }
         impl ::dreamvm_liveview::Field for #name {
-            fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<Self, ::dreamvm_liveview::ViewError> {
+            fn read(value: ::dreamvm_liveview::MapValueRef<'_>, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<Self, ::dreamvm_liveview::ViewError> {
                 let tag = ::dreamvm_liveview::__private::enum_tag(&value, budget)?;
                         match tag.as_str() {
                     #(#read_arms,)*
-                    _ => Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
+                    _ => ::core::result::Result::Err(::dreamvm_liveview::ViewError::unknown_event_named(&tag)),
                 }
             }
-            fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
+            fn write(&self, budget: &::dreamvm_liveview::ProjectionBudget) -> ::core::result::Result<::dreamvm_liveview::Value, ::dreamvm_liveview::ViewError> {
                 let _ = budget;
                 #write
             }
@@ -2016,6 +2041,17 @@ mod tests {
 
     fn parsed(source: &str) -> ParsedTemplate<'_> {
         tokenize(source).unwrap()
+    }
+
+    #[test]
+    fn dynamic_xlink_href_requires_svg() {
+        assert!(attribute_context("div", "xlink:href", false).is_err());
+        assert_eq!(
+            attribute_context("use", "xlink:href", true).unwrap(),
+            Context::SvgFragment
+        );
+        assert!(tokenize(r#"<div xlink:href={@icon}></div>"#).is_err());
+        assert!(tokenize(r#"<svg><use xlink:href={@icon}></use></svg>"#).is_ok());
     }
 
     #[test]

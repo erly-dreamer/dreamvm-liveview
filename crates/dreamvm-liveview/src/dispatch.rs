@@ -8,18 +8,18 @@ use std::sync::OnceLock;
 
 use crate::render::{ContentContext, DynamicValue as D, Prepared, admit_dynamics};
 use crate::view::{
-    FlashOp, Navigation, Step, StepFn, StepFuture, StreamInsert, StreamOp, admit_stream_name,
+    FlashOp, Navigation, StepFn, StepFuture, StreamInsert, StreamOp, admit_stream_name,
     insert_option_nodes,
 };
 use crate::{
     Assigns, Dynamic, EventOutcome, InternalRoute, Limits, LiveEvent, LiveView, LiveViewError,
-    MountCtx, Payload, ProjectionBudget, RowKey, Value, ViewCtx, ViewError, ViewErrorKind,
-    ViewReady, ViewStep,
+    MountCtx, MountDecision, ParamsDecision, Payload, ProjectionBudget, RowKey, Value, ViewCtx,
+    ViewError, ViewErrorKind, ViewReady,
 };
 use dreamvm::__private::core_bif::dev_abi::{DevLiveViewCallback, LiveViewRouter, liveview_router};
 use dreamvm::__private::core_bif::{
-    BifErr, BifRet, BifVal, CoreBifEnv, CoreBifFn, CoreBifRegistration, PreparedReentrantBox,
-    ReentrantBifEntry, ReentrantBifSchedule, ReentrantStartErr,
+    BifErr, BifRet, BifVal, CoreBifEnv, CoreBifFn, CoreBifRegistration, ReentrantBifEntry,
+    ReentrantBifSchedule, ReentrantStartErr, ReentrantStartOutcome,
 };
 use dreamvm::__private::core_heap::region::OffHeapBinTable;
 use dreamvm::__private::core_word::erly_bridge::local_raw_word_to_erly_pid;
@@ -29,6 +29,7 @@ use dreamvm::__private::reentrant::{
     box_async_task, unreachable_reentrant_bif_stub,
 };
 use dreamvm::__private::{BifCtxSink, CachedAtomKey, TurnByteScratch};
+use dreamvm::bif::TypedBifRaiseError;
 use dreamvm::codec::raw::{TermSink, TurnDecoder};
 use dreamvm::codec::{Decode, Encode, EncodeError};
 use dreamvm::prelude::{Atom, Pid, atom};
@@ -246,7 +247,7 @@ fn raw_args<const N: usize>(args: &[BifVal<'_>]) -> Result<[RawWord; N], BifErr>
     Ok(args.each_ref().map(|arg| arg.raw(BIF_RAW)))
 }
 
-type Callback = for<'a> fn(TurnArgs<'a>, &MountCtx<'a>) -> Result<StartedStep, ViewError>;
+type Callback = for<'a> fn(TurnArgs<'a>, &mut MountCtx<'a>) -> Result<StartedStep, ViewError>;
 
 /// Immutable dispatch metadata. It retains compiled functions, never socket state.
 #[derive(Clone, Copy)]
@@ -264,6 +265,12 @@ pub struct Registration {
 inventory::collect!(Registration);
 
 impl Registration {
+    /// Returns the registered LiveView name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
     fn budget(&self) -> ProjectionBudget {
         ProjectionBudget::new((self.limits)().under_host_ceiling())
     }
@@ -281,13 +288,15 @@ impl Registration {
                 let params = turn.payload(1, ctx.budget)?;
                 let session = turn.payload(2, ctx.budget)?;
                 let connect = turn.payload(3, ctx.budget)?;
-                let step = V::mount(params, session, connect, ctx)?;
-                finish_step(
-                    step,
-                    ctx.take_flash_ops(),
-                    ctx.discarded_flash_cost(),
-                    ctx.budget.limits,
-                )
+                match V::prepare_mount(params, session, connect, ctx)? {
+                    MountDecision::Ready(result) => finish_ready(result, ctx),
+                    MountDecision::Continue(input) => Ok(continue_with(ctx, move |ctx| {
+                        Box::pin(async move {
+                            let result = V::mount(input, ctx).await?;
+                            Ok(ready_from_ctx(ctx, result, false)?)
+                        })
+                    })),
+                }
             },
             event: |turn, ctx| {
                 let payload = turn.payload(2, ctx.budget)?;
@@ -330,13 +339,29 @@ impl Registration {
                 let route = InternalRoute::parse(turn.text(2, ctx.budget)?)?;
                 let assigns = V::Assigns::decode(turn.payload(3, ctx.budget)?, ctx.budget)?;
                 let params = turn.payload(1, ctx.budget)?;
-                let step = V::handle_params(params, route, assigns, ctx)?;
-                finish_step(
-                    step,
-                    ctx.take_flash_ops(),
-                    ctx.discarded_flash_cost(),
-                    ctx.budget.limits,
-                )
+                match V::prepare_params(params, route, assigns, ctx)? {
+                    ParamsDecision::Unchanged => {
+                        let flash_ops = std::mem::take(&mut ctx.flash_ops);
+                        let budget = ProjectionBudget::new(ctx.budget.limits);
+                        budget.nodes(8)?;
+                        admit_flash(&flash_ops, ctx.discarded_flash_cost, &budget)?;
+                        Ok(StartedStep::Ready(Action {
+                            flash_ops,
+                            ..Action::default()
+                        }))
+                    }
+                    ParamsDecision::Ready(result) => finish_ready(result, ctx),
+                    ParamsDecision::Continue {
+                        input,
+                        route,
+                        assigns,
+                    } => Ok(continue_with(ctx, move |ctx| {
+                        Box::pin(async move {
+                            let result = V::handle_params(input, route, assigns, ctx).await?;
+                            Ok(ready_from_ctx(ctx, result, false)?)
+                        })
+                    })),
+                }
             },
             render: |source, track, b| {
                 let template = V::template();
@@ -388,17 +413,13 @@ fn ready_from_ctx<A: Assigns>(
         pushes.append(&mut result.effects.pushes);
         result.effects.pushes = pushes;
     }
-    let merge_discarded =
-        merge_and_fold_flash(&mut ctx.effects.flash_ops, &mut result.effects.flash_ops);
-    let total = (
-        ctx.effects.discarded_flash_cost.0
-            + merge_discarded.0
-            + result.effects.discarded_flash_cost.0,
-        ctx.effects.discarded_flash_cost.1
-            + merge_discarded.1
-            + result.effects.discarded_flash_cost.1,
-    );
-    ready(result, event, total, ctx.budget().limits)
+    ready_with_flash(
+        result,
+        event,
+        &mut ctx.effects.flash_ops,
+        ctx.effects.discarded_flash_cost,
+        ctx.effects.budget.limits,
+    )
 }
 
 pub(crate) fn flash_op_cost(op: &FlashOp) -> (usize, usize) {
@@ -429,41 +450,58 @@ fn merge_and_fold_flash(
             discarded_nodes += n;
             discarded_bytes += b;
         }
-        let tail: Vec<FlashOp> = builder_flash.drain(pos..).collect();
-        *builder_flash = tail;
+        builder_flash.drain(..pos);
         (discarded_nodes, discarded_bytes)
     } else {
         (0, 0)
     }
 }
 
-fn finish_step<A: Assigns + Send>(
-    step: ViewStep<A>,
-    mut ctx_flash: Vec<FlashOp>,
+fn finish_ready<A: Assigns>(
+    result: ViewReady<A>,
+    ctx: &mut MountCtx<'_>,
+) -> Result<StartedStep, ViewError> {
+    ready_with_flash(
+        result,
+        false,
+        &mut ctx.flash_ops,
+        ctx.discarded_flash_cost,
+        ctx.budget.limits,
+    )
+    .map(StartedStep::Ready)
+}
+
+fn continue_with<F>(ctx: &mut MountCtx<'_>, step: F) -> StartedStep
+where
+    F: for<'ctx, 'inv> FnOnce(&'ctx mut ViewCtx<'inv>) -> StepFuture<'ctx, Action> + Send + 'static,
+{
+    let flash_ops = std::mem::take(&mut ctx.flash_ops);
+    let discarded_flash_cost = ctx.discarded_flash_cost;
+    run_async(move |ctx| {
+        ctx.effects.flash_ops = flash_ops;
+        ctx.effects.discarded_flash_cost = discarded_flash_cost;
+        step(ctx)
+    })
+}
+
+fn ready_with_flash<A: Assigns>(
+    mut result: ViewReady<A>,
+    event: bool,
+    ctx_flash: &mut Vec<FlashOp>,
     ctx_discarded: (usize, usize),
     limits: Limits,
-) -> Result<StartedStep, ViewError> {
-    Ok(match step.0 {
-        Step::Ready(result) => {
-            let mut result = *result;
-            let merge_discarded =
-                merge_and_fold_flash(&mut ctx_flash, &mut result.effects.flash_ops);
-            let total = (
-                ctx_discarded.0 + merge_discarded.0 + result.effects.discarded_flash_cost.0,
-                ctx_discarded.1 + merge_discarded.1 + result.effects.discarded_flash_cost.1,
-            );
-            StartedStep::Ready(ready(result, false, total, limits)?)
-        }
-        Step::Async(step) => run_async(move |ctx| {
-            Box::pin(async move {
-                ctx.effects.flash_ops = ctx_flash;
-                ctx.effects.discarded_flash_cost.0 += ctx_discarded.0;
-                ctx.effects.discarded_flash_cost.1 += ctx_discarded.1;
-                let result = step(ctx).await?;
-                Ok(ready_from_ctx(ctx, result, false)?)
-            })
-        }),
-    })
+) -> Result<Action, ViewError> {
+    let (nodes, bytes) = merge_and_fold_flash(ctx_flash, &mut result.effects.flash_ops);
+    let discarded = result.effects.discarded_flash_cost;
+    ready(
+        result,
+        event,
+        (
+            ctx_discarded.0 + nodes + discarded.0,
+            ctx_discarded.1 + bytes + discarded.1,
+        ),
+        limits,
+    )
 }
 
 fn ready<A: Assigns>(
@@ -473,12 +511,6 @@ fn ready<A: Assigns>(
     limits: Limits,
 ) -> Result<Action, ViewError> {
     let b = ProjectionBudget::new(limits);
-    if discarded_flash.0 > 0 {
-        b.nodes(discarded_flash.0)?;
-    }
-    if discarded_flash.1 > 0 {
-        b.bytes(discarded_flash.1)?;
-    }
     b.nodes(8)?;
     let mut fields = result.assigns.fields(&b)?;
     fields.retain(|(key, _)| !RESERVED_ASSIGN_KEYS.contains(key));
@@ -495,22 +527,7 @@ fn ready<A: Assigns>(
         admit_text(name, &b)?;
         admit_pairs(payload, &b)?;
     }
-    for op in &result.effects.flash_ops {
-        match op {
-            FlashOp::Put(kind, msg) => {
-                b.nodes(FLASH_PUT_NODES)?;
-                admit_text(kind, &b)?;
-                admit_text(msg, &b)?;
-            }
-            FlashOp::ClearAll => {
-                b.nodes(FLASH_CLEAR_NODES)?;
-            }
-            FlashOp::ClearKey(kind) => {
-                b.nodes(FLASH_CLEAR_KEY_NODES)?;
-                admit_text(kind, &b)?;
-            }
-        }
-    }
+    admit_flash(&result.effects.flash_ops, discarded_flash, &b)?;
     for op in &result.effects.streams {
         admit_stream_op(op, &b)?;
     }
@@ -530,6 +547,32 @@ fn ready<A: Assigns>(
         render_gen: None,
         streams: result.effects.streams,
     })
+}
+
+fn admit_flash(
+    ops: &[FlashOp],
+    discarded: (usize, usize),
+    b: &ProjectionBudget,
+) -> Result<(), ViewError> {
+    b.nodes(discarded.0)?;
+    b.bytes(discarded.1)?;
+    for op in ops {
+        match op {
+            FlashOp::Put(kind, msg) => {
+                b.nodes(FLASH_PUT_NODES)?;
+                admit_text(kind, b)?;
+                admit_text(msg, b)?;
+            }
+            FlashOp::ClearAll => {
+                b.nodes(FLASH_CLEAR_NODES)?;
+            }
+            FlashOp::ClearKey(kind) => {
+                b.nodes(FLASH_CLEAR_KEY_NODES)?;
+                admit_text(kind, b)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn admit_stream_op(op: &StreamOp, b: &ProjectionBudget) -> Result<(), ViewError> {
@@ -725,21 +768,22 @@ fn start_view(
     } else {
         None
     };
-    let ctx = MountCtx {
+    let mut ctx = MountCtx {
         pid,
         connected,
-        live_action: live_action.clone(),
+        live_action,
         budget,
-        flash_ops: std::cell::RefCell::new(Vec::new()),
-        discarded_flash_cost: std::cell::Cell::new((0, 0)),
+        flash_ops: Vec::new(),
+        discarded_flash_cost: (0, 0),
         host_assigns,
     };
+    let step = run(turn, &mut ctx)?;
     Ok(Started {
         connected,
-        live_action,
+        live_action: ctx.live_action,
         render_gen,
         limits: budget.limits,
-        step: run(turn, &ctx)?,
+        step,
     })
 }
 
@@ -1314,7 +1358,7 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
     caller: RawWord,
     _dylib_gen: u32,
     _dev_entry_id: u64,
-) -> Result<PreparedReentrantBox, ReentrantStartErr> {
+) -> Result<ReentrantStartOutcome, ReentrantStartErr> {
     let callback = DevLiveViewCallback::ALL[CALLBACK];
     if args.len() != callback.name_arity().1 as usize {
         return Err(ReentrantStartErr::Fast(BifErr::BadArity));
@@ -1343,18 +1387,34 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
         return (router.start)(callback, env, args, caller);
     };
     let started = started.map_err(start_err)?;
-    Ok(box_async_task(move |start: AsyncBifStartArgs| {
-        Box::pin(async move {
-            let (atoms, resources) = (start.atoms(), start.resources());
-            let result = {
-                let mut brand = ();
-                started
-                    .finish(BifAsyncCtx::new_branded(start, &mut brand))
-                    .await
-            };
-            (&&TypedBifOut::new(result)).lower_reentrant_bif_ret(&atoms, &resources, None)
-        })
-    }))
+    let action = match started.step {
+        StartedStep::Ready(action) => Action {
+            render_gen: Some(started.render_gen),
+            ..action
+        },
+        StartedStep::Ignored => Action::default(),
+        StartedStep::Async(_) => {
+            return Ok(ReentrantStartOutcome::Parked(box_async_task(
+                move |start: AsyncBifStartArgs| {
+                    Box::pin(async move {
+                        let (atoms, resources) = (start.atoms(), start.resources());
+                        let result = {
+                            let mut brand = ();
+                            started
+                                .finish(BifAsyncCtx::new_branded(start, &mut brand))
+                                .await
+                        };
+                        (&&TypedBifOut::new(result))
+                            .lower_reentrant_bif_ret(&atoms, &resources, None)
+                    })
+                },
+            )));
+        }
+    };
+    action
+        .encode_beam(&mut BifCtxSink::new(env.ctx, env.meta.atoms))
+        .map(ReentrantStartOutcome::SyncReady)
+        .map_err(|err| ReentrantStartErr::Fast(err.into_bif_err()))
 }
 
 fn start_err(err: ViewError) -> ReentrantStartErr {
@@ -1506,6 +1566,8 @@ mod leaf {
                         start_view(callback, render_gen, view, turn, dec.caller_pid(), &budget)
                     })
                     .map_err(start_err)?;
+                // The leaf decoder only lends arguments. Return owned actions
+                // through the host's finish path, including ready decisions.
                 Ok(box_dev_leaf_async(move |start: DevLeafAsyncStartArgs| {
                     Box::pin(async move {
                         let result = {

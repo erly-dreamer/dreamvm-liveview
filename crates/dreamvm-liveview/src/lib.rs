@@ -52,7 +52,7 @@ mod render;
 mod view;
 
 pub use budget::{Limits, MapLookupBudget, ProjectionBudget};
-pub use dreamvm_liveview_macro::{Assigns, Field, LiveEvent, heex, heex_svg};
+pub use dreamvm_liveview_macro::{Assigns, Field, LiveEvent, heex, heex_svg, live_view};
 pub use field::{Field, Value};
 pub use fragment::SafeFragment;
 pub use html::{
@@ -67,7 +67,8 @@ pub use render::{
 };
 pub use view::{
     EventOutcome, FlashOp, HostAssign, LiveView, LiveViewError, MAX_STREAM_DOM_ID_BYTES, MountCtx,
-    Never, NoEvent, NoInfo, StreamInsert, ViewCtx, ViewEffects, ViewReady, ViewStep,
+    MountDecision, Never, NoEvent, NoInfo, ParamsDecision, StreamInsert, ViewCtx, ViewEffects,
+    ViewReady,
 };
 
 use dreamvm::__private::core_heap::binary::ON_HEAP_BIN_LIMIT;
@@ -811,6 +812,14 @@ impl<'call> Payload<'call> {
         }
     }
 
+    /// Decode this argument as a typed field using the shared phase budget.
+    ///
+    /// # Errors
+    /// Returns the field's decoding error or a projection limit error.
+    pub fn decode<T: Field>(self) -> Result<T, ViewError> {
+        T::read(self.value, self.budget)
+    }
+
     /// Decode one string-keyed browser parameter using this payload's phase budget.
     /// Browser numbers arrive as strings; parsing into native integers is an explicit handler decision.
     ///
@@ -980,10 +989,11 @@ pub mod prelude {
         Assigns, AttributeHref, AttributeNumber, AttributeText, ClassList, Component,
         ComponentAssigns, Dynamic, EventOutcome, ExternalUrl, Field, FlashOp, HostAssign, Href,
         InputType, InternalRoute, KeyedRows, Limits, LiveEvent, LiveStream, LiveView,
-        LiveViewError, MountCtx, Never, NoEvent, NoInfo, Payload, ProjectionBudget, RowKey,
-        SafeFragment, StreamInsert, StreamKey, StreamRow, SvgFragment, SvgNumber, SvgPath, Target,
-        Template, Translate, Value, ViewBox, ViewCtx, ViewEffects, ViewError, ViewErrorKind,
-        ViewReady, ViewStep, heex, heex_svg, payload, register_live_view,
+        LiveViewError, MountCtx, MountDecision, Never, NoEvent, NoInfo, ParamsDecision, Payload,
+        ProjectionBudget, RowKey, SafeFragment, StreamInsert, StreamKey, StreamRow, SvgFragment,
+        SvgNumber, SvgPath, Target, Template, Translate, Value, ViewBox, ViewCtx, ViewEffects,
+        ViewError, ViewErrorKind, ViewReady, heex, heex_svg, live_view, payload,
+        register_live_view,
     };
 }
 

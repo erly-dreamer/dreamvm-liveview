@@ -35,17 +35,19 @@ impl LiveView for HostView {
     type Assigns = HostAssignsResult;
     type Event = Ev;
     type Info = Ev;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<HostAssignsResult> {
         heex!(HostAssignsResult, "<p>{@name_present}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let name_present: String = ctx.host_assign("user_name")?;
 
         let opt_absent: Option<String> = ctx.host_assign("missing_key")?;
@@ -67,14 +69,15 @@ impl LiveView for HostView {
             HostAssign::Nil => "nil".into(),
         };
 
-        Ok(ViewStep::ready(HostAssignsResult {
+        Ok(ViewReady::new(HostAssignsResult {
             name_present,
             opt_absent: opt_absent.unwrap_or_else(|| "none".into()),
             opt_nil: opt_nil.unwrap_or_else(|| "none".into()),
             try_present,
             try_absent,
             try_nil,
-        }))
+        })
+        .into())
     }
 
     async fn handle_event(
@@ -125,20 +128,22 @@ impl LiveView for LongKeyView {
     type Assigns = LongKeyResult;
     type Event = Ev;
     type Info = Ev;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<LongKeyResult> {
         heex!(LongKeyResult, "<p>{@got_error}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let key: String = params.get("key")?;
         let got_error = ctx.host_assign::<Option<String>>(&key).is_err();
-        Ok(ViewStep::ready(LongKeyResult { got_error }))
+        Ok(ViewReady::new(LongKeyResult { got_error }).into())
     }
 
     async fn handle_event(

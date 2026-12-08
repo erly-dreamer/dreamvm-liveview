@@ -67,6 +67,8 @@ impl LiveView for LifecycleView {
     type Assigns = Page;
     type Event = Event;
     type Info = Info;
+    type MountInput = (Option<String>, Pid, bool);
+    type ParamsInput = ();
 
     fn template() -> &'static Template<Page> {
         heex!(
@@ -75,30 +77,33 @@ impl LiveView for LifecycleView {
         )
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Page>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
         let reply = params.get::<Option<String>>("reply")?;
         let lexical_pid = ctx.pid();
         let connected = ctx.connected();
-        Ok(ctx.async_step(move |ctx| {
-            Box::pin(async move {
-                let answer = ask(ctx, Ask::Read, LONG).await?;
-                let mut page = answer.page;
-                let same = answer.caller == lexical_pid
-                    && lexical_pid == ctx.pid()
-                    && connected == ctx.connected();
-                page.status = format!("same={same} connected={connected}");
-                let ready = ViewReady::new(page);
-                match reply {
-                    Some(text) => Ok(ready.reply([("text", text)])?),
-                    None => Ok(ready),
-                }
-            })
-        }))
+        Ok(MountDecision::Continue((reply, lexical_pid, connected)))
+    }
+
+    async fn mount(
+        (reply, lexical_pid, connected): Self::MountInput,
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<Page>, LiveViewError> {
+        let answer = ask(ctx, Ask::Read, LONG).await?;
+        let mut page = answer.page;
+        let same = answer.caller == lexical_pid
+            && lexical_pid == ctx.pid()
+            && connected == ctx.connected();
+        page.status = format!("same={same} connected={connected}");
+        let ready = ViewReady::new(page);
+        match reply {
+            Some(text) => Ok(ready.reply([("text", text)])?),
+            None => Ok(ready),
+        }
     }
 
     async fn handle_event(

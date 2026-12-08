@@ -52,15 +52,17 @@ impl LiveView for FormView {
     type Assigns = State;
     type Event = Event;
     type Info = Event;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<State> {
         heex!(State, "<p>{@label}</p>")
     }
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let mode = params.get_str("mode")?;
         let mut limits = Limits::default();
         match mode.as_str() {
@@ -87,11 +89,12 @@ impl LiveView for FormView {
             Ok(_) => "admitted".to_owned(),
             Err(error) => error.to_string(),
         };
-        Ok(ViewStep::ready(State {
+        Ok(ViewReady::new(State {
             label,
             draft: None,
             pid: ctx.pid().to_string(),
-        }))
+        })
+        .into())
     }
     async fn handle_event(
         event: Event,

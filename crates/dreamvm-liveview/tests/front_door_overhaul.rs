@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::Arc;
 use std::time::Duration;
 
 use dreamvm::bif::BifCallError;
@@ -93,6 +92,8 @@ impl LiveView for PrimitiveView {
     type Assigns = PrimitiveAssigns;
     type Event = PrimitiveEvent;
     type Info = ServerNotice;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<PrimitiveAssigns> {
         heex!(
@@ -101,12 +102,12 @@ impl LiveView for PrimitiveView {
         )
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _session: Payload<'_>,
         _connect: Payload<'_>,
-        _ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let initial_tag = params.get_str("tag").unwrap_or_else(|_| "init".to_owned());
         let _ = ContinuationState {
             attempt: 1,
@@ -120,7 +121,7 @@ impl LiveView for PrimitiveView {
             x: 4,
             width: 42.5,
         };
-        Ok(ViewStep::ready(PrimitiveAssigns {
+        Ok(ViewReady::new(PrimitiveAssigns {
             small_i8: -8,
             small_i16: -16,
             mid_i32: -32,
@@ -135,7 +136,8 @@ impl LiveView for PrimitiveView {
             tags: vec![initial_tag],
             counts: vec![1, 2, 3],
             rows: KeyedRows::new(vec![(RowKey::from("r1"), row)])?,
-        }))
+        })
+        .into())
     }
 
     async fn handle_event(
@@ -191,25 +193,28 @@ impl LiveView for ReadOnlyView {
     type Assigns = MetricsRow;
     type Event = NoEvent;
     type Info = NoInfo;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<MetricsRow> {
         MetricsRow::template()
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        Ok(ViewStep::ready(MetricsRow {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
+        Ok(ViewReady::new(MetricsRow {
             id: "static".into(),
             index: 1,
             retries: 0,
             score: 1.0,
             x: 0,
             width: 10.0,
-        }))
+        })
+        .into())
     }
 
     async fn handle_event(
@@ -389,7 +394,8 @@ fn primitives_vec_and_reply_eager_budget_work_in_render_and_vm_roundtrip() {
     assert!(visited < Limits::default().nodes);
 
     // Verify full VM roundtrip of all new primitives, Vec<T>, #[derive(Field)], and SSR fast path.
-    let vm = Vm::start_blocking(VmConfig::new().with_extension(Arc::new(0.75_f64))).unwrap();
+    let vm = Vm::start_blocking(VmConfig::new()).unwrap();
+    vm.node().insert_extension(0.75_f64).unwrap();
     let (tag, _reply, mounted, _pushes, _nav, _, _, _) = liveview_bif::mount_blocking(
         vm.node(),
         "primitive_front_door_view".into(),

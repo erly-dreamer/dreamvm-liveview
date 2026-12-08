@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "pulse_views"
 version = "0.0.0"
@@ -13,7 +11,3 @@ dreamvm-liveview = { path = "../../../../crates/dreamvm-liveview" }
 
 [lints.rust]
 unsafe_code = "forbid"
-
-[patch.crates-io]
-dreamvm = { path = "../../../../../dreamvm/crates/dreamvm" }
-dreamvm-core-bif = { path = "../../../../../dreamvm/crates/dreamvm-core-bif" }

@@ -72,13 +72,9 @@ struct PulseUpdate {
     p99_ms: i64,
 }
 
-impl LiveView for PulseDashboard {
-    const NAME: &'static str = "pulse_dashboard";
-    type Assigns = Dashboard;
-    type Event = DashboardEvent;
-    type Info = DashboardInfo;
-
-    fn template() -> &'static Template<Dashboard> {
+#[live_view(name = "pulse_dashboard")]
+impl PulseDashboard {
+    fn render() -> &'static Template<Dashboard> {
         const TEMPLATE: &Template<Dashboard> = heex!(
             Dashboard,
             r#"<main id="pulse">
@@ -109,24 +105,15 @@ impl LiveView for PulseDashboard {
     // Phoenix mounts a page twice: once for the plain HTTP response, then
     // again when the browser's WebSocket connects. Only the second one stays
     // around to receive messages.
-    fn mount(
-        _params: Payload<'_>,
-        _session: Payload<'_>,
-        _connect: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Dashboard>, ViewError> {
-        Ok(ctx.async_step(|ctx| {
-            Box::pin(async move {
-                if ctx.connected() {
-                    let samples = "samples".to_owned();
-                    pubsub::subscribe(ctx, atom("Elixir.Pulse.PubSub"), samples).await?;
-                }
-                // With no collector there is no page to show: `?` fails the
-                // mount, and Phoenix shows its error page.
-                let report = ask_collector(ctx, CollectorRequest::Current).await?;
-                Ok(ctx.ready(Dashboard::new(report, "all".to_owned())?))
-            })
-        }))
+    async fn mount((): (), ctx: &mut ViewCtx<'_>) -> Result<ViewReady<Dashboard>, LiveViewError> {
+        if ctx.connected() {
+            let samples = "samples".to_owned();
+            pubsub::subscribe(ctx, atom("Elixir.Pulse.PubSub"), samples).await?;
+        }
+        // With no collector there is no page to show: `?` fails the
+        // mount, and Phoenix shows its error page.
+        let report = ask_collector(ctx, CollectorRequest::Current).await?;
+        Ok(ctx.ready(Dashboard::new(report, "all".to_owned())?))
     }
 
     async fn handle_event(

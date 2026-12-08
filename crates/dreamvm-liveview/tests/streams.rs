@@ -35,6 +35,8 @@ impl LiveView for ChatView {
     type Assigns = Chat;
     type Event = NoEvent;
     type Info = NoInfo;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<Chat> {
         heex!(
@@ -51,12 +53,12 @@ impl LiveView for ChatView {
         }
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Chat>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Chat>, ViewError> {
         let over = params.get::<Option<String>>("over")?;
         assert_eq!(ctx.budget().row_limit(), 1);
         let row = || Message {

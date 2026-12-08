@@ -115,3 +115,13 @@ fn filtering_keeps_each_row_key() {
     assert!(*key == RowKey::from("edge"));
     assert_eq!(row.id, "edge");
 }
+
+#[test]
+fn pulse_dashboard_is_registered_exactly_once() {
+    let name = <PulseDashboard as dreamvm_liveview::LiveView>::NAME;
+    let count = dreamvm_liveview::inventory::iter::<dreamvm_liveview::__private::Registration>
+        .into_iter()
+        .filter(|entry| entry.name() == name)
+        .count();
+    assert_eq!(count, 1, "expected exactly one LiveView registration for {name}");
+}

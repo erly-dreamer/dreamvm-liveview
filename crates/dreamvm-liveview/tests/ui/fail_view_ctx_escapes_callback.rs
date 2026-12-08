@@ -11,19 +11,21 @@ impl LiveView for View {
     type Assigns = Page;
     type Event = NoEvent;
     type Info = NoInfo;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<Page> {
         template()
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Page>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
         let title = params.get::<String>("title")?;
-        Ok(ctx.ready(Page { title }))
+        Ok(ctx.view_ready(Page { title }).into())
     }
 
     async fn handle_event(

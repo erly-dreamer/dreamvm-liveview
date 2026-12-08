@@ -40,14 +40,14 @@ service running in the same VM.
   Phoenix updates, adds, or removes single rows. `heex_svg!` checks a
   template fragment as SVG; here each recent request is one `<rect>` bar, and
   `SvgNumber` refuses values such as `NaN` that would break the chart.
-- **Calling other processes from a callback (`ViewCtx`, `async_step`):**
+- **Calling other processes from a callback (`ViewCtx`):**
   `handle_event` and `handle_info` are `async fn`s, and
   `ctx.call(name, request, timeout).await` works like Elixir's
   `GenServer.call`: it asks a registered process, here the Rust
   `TelemetryCollector`, and returns its typed reply. A timeout or a stopped
-  service is an ordinary `Err`, so the page can say what went wrong. `mount`
-  borrows the request data, so it is not async itself; it returns
-  `ctx.async_step(...)` to do the same work.
+  service is an ordinary `Err`, so the page can say what went wrong.
+  `#[live_view]` also lets `async fn mount` use `ViewCtx` to make the initial
+  request.
 - **Subscribing to broadcasts (`Phoenix.PubSub`, `#[beam_module]`):** PubSub
   delivers a message to every process subscribed to a topic.
   `#[beam_module]` turns Phoenix's `subscribe` into a typed Rust function, and
@@ -85,10 +85,10 @@ Read the files in this order:
 
 | File | Role | What It Does |
 | :--- | :--- | :--- |
-| `native/pulse_views/src/dashboard_view.rs` | **DREAM LiveView** | `PulseDashboard`: page state, events, the `heex!` template, and the callbacks for Steps 1-4 |
+| `native/pulse_views/src/dashboard_view.rs` | **DREAM LiveView** | `PulseDashboard`: registers `pulse_dashboard` via `#[live_view]`, page state, events, `heex!` template, and callbacks |
 | `native/pulse_views/src/components.rs` | **DREAM LiveView** | `ServiceRow` (a keyed table row) and `LatencyBar` (a `heex_svg!` bar), plus the p99 and status rules |
 | `native/pulse_views/src/telemetry_service.rs` | **DREAM (Rust)** | `TelemetryCollector`, a typed service that answers the dashboard's `CollectorRequest` calls |
-| `native/pulse_views/src/lib.rs` | **DREAM LiveView** | Registers the dashboard under the name `pulse_dashboard` |
+| `native/pulse_views/src/lib.rs` | **DREAM LiveView** | Exposes the dashboard, component, and telemetry modules to the `cdylib` crate |
 | `lib/pulse_web/dashboard_live.ex` | **Host Support (Phoenix)** | Defines `PulseWeb.DashboardLive` with `use DreamVM.LiveView, view: "pulse_dashboard"` |
 | `lib/pulse_web/router.ex` | **Host Support (Phoenix)** | Mounts `PulseWeb.DashboardLive` at `/` inside a standard `live_session :default` |
 | `lib/pulse_web/application.ex` | **Host Support (Phoenix)** | Supervision tree: PubSub, the Rust collector, then the endpoint |
@@ -141,7 +141,6 @@ Step 4: a 420 ms sample for search pushed pulse-updated %{"p99_ms" => 420, "serv
 `native/pulse_views`. The Rust tests also run on their own:
 
 ```bash
-cd native/pulse_views
 mise exec -- cargo test
 ```
 

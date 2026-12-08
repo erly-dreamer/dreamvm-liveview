@@ -189,25 +189,27 @@ impl LiveView for Structural {
     type Assigns = State;
     type Event = Event;
     type Info = Info;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<State> {
         heex!(
             State,
             r#"<section id="structure"><div id="structure-owner">{@owner}</div><button id="toggle" disabled={@disabled} phx-click="toggle">Toggle</button><button id="availability" phx-click="toggle">Availability</button><div id="label">{@label}</div><form id="form" phx-change="edit" phx-submit="host"><input id="draft" name="value" value={@draft}><button>Submit</button></form><textarea id="textarea-body">{@textarea_body}</textarea><button id="update-textarea" phx-click="update_textarea">Update text</button><div id="route">{@route}</div><a id="opaque-link" href={@opaque_destination}>Selected identity</a><form id="opaque-action" action={@opaque_destination}></form><pre id="opaque-value">{@opaque_value}</pre><span id="opaque-fragment">{@opaque_fragment}</span><form id="opaque-patch" phx-submit="opaque_patch"><input name="destination"><button>Patch identity</button></form><form id="opaque-navigate" phx-submit="opaque_navigate"><input name="destination"><button>Navigate identity</button></form>{@detail}<ul id="rows">{@rows}</ul><div id="notice">{@notice}</div><svg viewBox={@view_box}><title>{@label}</title>{@shape}<g id="svg-rows">{@svg_rows}</g></svg><form id="nested-form" phx-submit="nested"><label>Nested label <input id="nested-label" name="draft[label]" required="required" maxlength="256"></label><label>Nested count <input id="nested-count" name="draft[limits][count]" type="number" min="1" max="10" value="2" required="required"></label><label><input id="nested-note" type="checkbox" name="draft[note]" value="remember">Remember</label><button>Submit nested form</button></form><span id="nested-result">{@nested_label}</span><span id="nested-result-count">{@nested_count}</span><span id="nested-result-note">{@nested_note}</span><button phx-click="detail">Detail</button><button phx-click="reorder">Reorder</button><button phx-click="insert">Insert</button><button phx-click="delete">Delete</button><button phx-click="patch">Patch</button><button phx-click="navigate">Navigate</button></section>"#
         )
     }
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         connect: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let _replay = connect.get::<Option<String>>("replay")?;
         if ctx.connected()
             && let Some(observer) = super::CONNECTED.get()
         {
             let _ = observer.try_send(ctx.pid());
         }
-        Ok(ViewStep::ready(State {
+        Ok(ViewReady::new(State {
             owner: ctx.pid().to_string(),
             disabled: false,
             label: "<Rust & Phoenix>".into(),
@@ -239,7 +241,8 @@ impl LiveView for Structural {
                 width: SvgNumber::new(100.0)?,
                 height: SvgNumber::new(50.0)?,
             },
-        }))
+        })
+        .into())
     }
     async fn handle_event(
         event: Event,
@@ -335,12 +338,12 @@ impl LiveView for Structural {
         state.svg_rows = svg_rows(&state.rows, &state.label)?;
         Ok(ViewReady::new(state))
     }
-    fn handle_params(
+    fn prepare_params(
         params: Payload<'_>,
         uri: InternalRoute,
         mut state: State,
-        _ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _ctx: &mut MountCtx<'_>,
+    ) -> Result<ParamsDecision<Self::ParamsInput, Self::Assigns>, ViewError> {
         let identity = params.get::<Option<String>>("opaque\\key")?;
         state.opaque_destination = if identity.is_some() {
             uri.clone()
@@ -356,7 +359,7 @@ impl LiveView for Structural {
         state.route = params
             .get::<Option<String>>("tab")?
             .unwrap_or_else(|| "default".into());
-        Ok(ViewStep::ready(state))
+        Ok(ViewReady::new(state).into())
     }
     async fn handle_info(
         Info::Tick: Info,

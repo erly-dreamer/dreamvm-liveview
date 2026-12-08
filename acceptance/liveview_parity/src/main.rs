@@ -37,6 +37,8 @@ impl LiveView for Counter {
     type Assigns = CounterAssigns;
     type Event = CounterEvent;
     type Info = CounterInfo;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<CounterAssigns> {
         heex!(
@@ -44,22 +46,23 @@ impl LiveView for Counter {
             "<div id=\"counter\">{@count}</div><div id=\"label\">{@label}</div><div id=\"owner\">{@owner}</div><button phx-click=\"increment\">increment</button><button phx-click=\"push\">push</button>"
         )
     }
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         if ctx.connected()
             && let Some(observer) = CONNECTED.get()
         {
             let _ = observer.try_send(ctx.pid());
         }
-        Ok(ViewStep::ready(CounterAssigns {
+        Ok(ViewReady::new(CounterAssigns {
             count: 0,
             label: "<Rust & Phoenix>".into(),
             owner: ctx.pid().to_string(),
-        }))
+        })
+        .into())
     }
     async fn handle_event(
         event: CounterEvent,

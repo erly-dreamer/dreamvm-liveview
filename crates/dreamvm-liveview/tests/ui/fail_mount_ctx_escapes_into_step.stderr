@@ -1,239 +1,73 @@
-error[E0277]: `RefCell<Vec<FlashOp>>` cannot be shared between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:26:27
-   |
-26 |           Ok(ctx.async_step(move |_| {
-   |  ________________----------_^
-   | |                |
-   | |                required by a bound introduced by this call
-27 | |             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-32 | |         }))
-   | |_________^ `RefCell<Vec<FlashOp>>` cannot be shared between threads safely
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `RefCell<Vec<FlashOp>>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
-note: required because it appears within the type `dreamvm_liveview::MountCtx<'_>`
-  --> src/view.rs
-   |
-   | pub struct MountCtx<'a> {
-   |            ^^^^^^^^
-   = note: required for `&dreamvm_liveview::MountCtx<'_>` to implement `Send`
-note: required because `ctx` is used within this closure
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^
-note: required by a bound in `dreamvm_liveview::MountCtx::<'_>::async_step`
-  --> src/view.rs
-   |
-   | impl MountCtx<'_> {
-...
-   |     pub fn async_step<A, F>(&self, step: F) -> ViewStep<A>
-...
-   |             > + Send
-   |                 ^^^^ required by this bound in `MountCtx::<'_>::async_step`
-
-error[E0277]: `Cell<(usize, usize)>` cannot be shared between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:26:27
-   |
-26 |           Ok(ctx.async_step(move |_| {
-   |  ________________----------_^
-   | |                |
-   | |                required by a bound introduced by this call
-27 | |             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-32 | |         }))
-   | |_________^ `Cell<(usize, usize)>` cannot be shared between threads safely
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<(usize, usize)>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock`
-note: required because it appears within the type `dreamvm_liveview::MountCtx<'_>`
-  --> src/view.rs
-   |
-   | pub struct MountCtx<'a> {
-   |            ^^^^^^^^
-   = note: required for `&dreamvm_liveview::MountCtx<'_>` to implement `Send`
-note: required because `ctx` is used within this closure
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^
-note: required by a bound in `dreamvm_liveview::MountCtx::<'_>::async_step`
-  --> src/view.rs
-   |
-   | impl MountCtx<'_> {
-...
-   |     pub fn async_step<A, F>(&self, step: F) -> ViewStep<A>
-...
-   |             > + Send
-   |                 ^^^^ required by this bound in `MountCtx::<'_>::async_step`
-
 error[E0277]: `Cell<usize>` cannot be shared between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:26:27
+  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:14:23
    |
-26 |           Ok(ctx.async_step(move |_| {
-   |  ________________----------_^
-   | |                |
-   | |                required by a bound introduced by this call
-27 | |             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-32 | |         }))
-   | |_________^ `Cell<usize>` cannot be shared between threads safely
+14 |     type MountInput = &'static MountCtx<'static>;
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ `Cell<usize>` cannot be shared between threads safely
    |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<usize>`
+   = help: within `dreamvm_liveview::MountCtx<'static>`, the trait `Sync` is not implemented for `Cell<usize>`
    = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicUsize` instead
 note: required because it appears within the type `ProjectionBudget`
   --> src/budget.rs
    |
    | pub struct ProjectionBudget {
    |            ^^^^^^^^^^^^^^^^
-   = note: required because it appears within the type `&ProjectionBudget`
-note: required because it appears within the type `dreamvm_liveview::MountCtx<'_>`
+   = note: required because it appears within the type `&'static ProjectionBudget`
+note: required because it appears within the type `dreamvm_liveview::MountCtx<'static>`
   --> src/view.rs
    |
    | pub struct MountCtx<'a> {
    |            ^^^^^^^^
-   = note: required for `&dreamvm_liveview::MountCtx<'_>` to implement `Send`
-note: required because `ctx` is used within this closure
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^
-note: required by a bound in `dreamvm_liveview::MountCtx::<'_>::async_step`
+   = note: required for `&'static dreamvm_liveview::MountCtx<'static>` to implement `Send`
+note: required by a bound in `dreamvm_liveview::LiveView::MountInput`
   --> src/view.rs
    |
-   | impl MountCtx<'_> {
+   | pub trait LiveView: Send + Sync + Sized + 'static {
 ...
-   |     pub fn async_step<A, F>(&self, step: F) -> ViewStep<A>
-...
-   |             > + Send
-   |                 ^^^^ required by this bound in `MountCtx::<'_>::async_step`
+   |     type MountInput: Send + 'static;
+   |                      ^^^^ required by this bound in `LiveView::MountInput`
 
 error[E0277]: `Cell<bool>` cannot be shared between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:26:27
+  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:14:23
    |
-26 |           Ok(ctx.async_step(move |_| {
-   |  ________________----------_^
-   | |                |
-   | |                required by a bound introduced by this call
-27 | |             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-32 | |         }))
-   | |_________^ `Cell<bool>` cannot be shared between threads safely
+14 |     type MountInput = &'static MountCtx<'static>;
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ `Cell<bool>` cannot be shared between threads safely
    |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<bool>`
+   = help: within `dreamvm_liveview::MountCtx<'static>`, the trait `Sync` is not implemented for `Cell<bool>`
    = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicBool` instead
 note: required because it appears within the type `ProjectionBudget`
   --> src/budget.rs
    |
    | pub struct ProjectionBudget {
    |            ^^^^^^^^^^^^^^^^
-   = note: required because it appears within the type `&ProjectionBudget`
-note: required because it appears within the type `dreamvm_liveview::MountCtx<'_>`
+   = note: required because it appears within the type `&'static ProjectionBudget`
+note: required because it appears within the type `dreamvm_liveview::MountCtx<'static>`
   --> src/view.rs
    |
    | pub struct MountCtx<'a> {
    |            ^^^^^^^^
-   = note: required for `&dreamvm_liveview::MountCtx<'_>` to implement `Send`
-note: required because `ctx` is used within this closure
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^
-note: required by a bound in `dreamvm_liveview::MountCtx::<'_>::async_step`
+   = note: required for `&'static dreamvm_liveview::MountCtx<'static>` to implement `Send`
+note: required by a bound in `dreamvm_liveview::LiveView::MountInput`
   --> src/view.rs
    |
-   | impl MountCtx<'_> {
+   | pub trait LiveView: Send + Sync + Sized + 'static {
 ...
-   |     pub fn async_step<A, F>(&self, step: F) -> ViewStep<A>
-...
-   |             > + Send
-   |                 ^^^^ required by this bound in `MountCtx::<'_>::async_step`
+   |     type MountInput: Send + 'static;
+   |                      ^^^^ required by this bound in `LiveView::MountInput`
 
-error: future cannot be sent between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:13
+error: lifetime may not live long enough
+  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:9
    |
-27 | /             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-   | |______________^ future created by async block is not `Send`
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `RefCell<Vec<FlashOp>>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
-note: captured value is not `Send` because `&` references cannot be sent unless their referent is `Sync`
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^ has type `&dreamvm_liveview::MountCtx<'_>` which is not `Send`, because `dreamvm_liveview::MountCtx<'_>` is not `Sync`
-   = note: required for the cast from `Pin<Box<{async block@$DIR/tests/ui/fail_mount_ctx_escapes_into_step.rs:27:22: 27:32}>>` to `Pin<Box<dyn Future<Output = Result<dreamvm_liveview::ViewReady<support::Page>, dreamvm_liveview::LiveViewError>> + Send>>`
+25 |         ctx: &mut MountCtx<'_>,
+   |              - let's call the lifetime of this reference `'1`
+26 |     ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
+27 |         Ok(MountDecision::Continue(ctx))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'static`
 
-error: future cannot be sent between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:13
+error: lifetime may not live long enough
+  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:9
    |
-27 | /             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-   | |______________^ future created by async block is not `Send`
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<(usize, usize)>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock`
-note: captured value is not `Send` because `&` references cannot be sent unless their referent is `Sync`
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^ has type `&dreamvm_liveview::MountCtx<'_>` which is not `Send`, because `dreamvm_liveview::MountCtx<'_>` is not `Sync`
-   = note: required for the cast from `Pin<Box<{async block@$DIR/tests/ui/fail_mount_ctx_escapes_into_step.rs:27:22: 27:32}>>` to `Pin<Box<dyn Future<Output = Result<dreamvm_liveview::ViewReady<support::Page>, dreamvm_liveview::LiveViewError>> + Send>>`
-
-error: future cannot be sent between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:13
-   |
-27 | /             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-   | |______________^ future created by async block is not `Send`
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<usize>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicUsize` instead
-note: captured value is not `Send` because `&` references cannot be sent unless their referent is `Sync`
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^ has type `&dreamvm_liveview::MountCtx<'_>` which is not `Send`, because `dreamvm_liveview::MountCtx<'_>` is not `Sync`
-   = note: required for the cast from `Pin<Box<{async block@$DIR/tests/ui/fail_mount_ctx_escapes_into_step.rs:27:22: 27:32}>>` to `Pin<Box<dyn Future<Output = Result<dreamvm_liveview::ViewReady<support::Page>, dreamvm_liveview::LiveViewError>> + Send>>`
-
-error: future cannot be sent between threads safely
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:27:13
-   |
-27 | /             Box::pin(async move {
-28 | |                 Ok(ViewReady::new(Page {
-29 | |                     title: ctx.connected().to_string(),
-30 | |                 }))
-31 | |             })
-   | |______________^ future created by async block is not `Send`
-   |
-   = help: within `dreamvm_liveview::MountCtx<'_>`, the trait `Sync` is not implemented for `Cell<bool>`
-   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicBool` instead
-note: captured value is not `Send` because `&` references cannot be sent unless their referent is `Sync`
-  --> tests/ui/fail_mount_ctx_escapes_into_step.rs:29:28
-   |
-29 |                     title: ctx.connected().to_string(),
-   |                            ^^^ has type `&dreamvm_liveview::MountCtx<'_>` which is not `Send`, because `dreamvm_liveview::MountCtx<'_>` is not `Sync`
-   = note: required for the cast from `Pin<Box<{async block@$DIR/tests/ui/fail_mount_ctx_escapes_into_step.rs:27:22: 27:32}>>` to `Pin<Box<dyn Future<Output = Result<dreamvm_liveview::ViewReady<support::Page>, dreamvm_liveview::LiveViewError>> + Send>>`
+25 |         ctx: &mut MountCtx<'_>,
+   |         --- has type `&mut dreamvm_liveview::MountCtx<'2>`
+26 |     ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
+27 |         Ok(MountDecision::Continue(ctx))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'2` must outlive `'static`

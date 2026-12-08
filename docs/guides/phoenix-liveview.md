@@ -31,26 +31,17 @@ enum Event {
 
 struct Counter;
 
-impl LiveView for Counter {
-    const NAME: &'static str = "counter";
-    type Assigns = CounterAssigns;
-    type Event = Event;
-    type Info = NoInfo;
-
-    fn template() -> &'static Template<CounterAssigns> {
+#[live_view(name = "counter")]
+impl Counter {
+    fn render() -> &'static Template<CounterAssigns> {
         heex!(
             CounterAssigns,
             "<div><p>{@count}</p><button phx-click=\"set\" phx-value-count=\"10\">Set to 10</button></div>"
         )
     }
 
-    fn mount(
-        _params: Payload<'_>,
-        _session: Payload<'_>,
-        _connect_params: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<CounterAssigns>, ViewError> {
-        Ok(ctx.ready(CounterAssigns { count: 0 }))
+    fn mount((): (), ctx: &MountCtx<'_>) -> Result<ViewReady<CounterAssigns>, ViewError> {
+        Ok(ctx.view_ready(CounterAssigns { count: 0 }))
     }
 
     async fn handle_event(
@@ -62,18 +53,16 @@ impl LiveView for Counter {
         Ok(ViewReady::new(assigns))
     }
 }
-
-register_live_view!(Counter);
 ```
 
 Browser form values arrive as strings (parse numeric values explicitly), while
 socket assigns support standard Rust integers (`i8` through `i64`, `isize`,
 `u8` through `u64`, `usize`), finite `f64`, `bool`, `String`, `Option<T>`, and
-bounded `Vec<T>`. Use `NoInfo` / `NoEvent` when a view handles no server
-messages or browser events, and derive `#[derive(Field)]` on server `Info`
-messages. `mount` and `handle_params` receive
-`Payload` values that carry the active phase budget, so `params.get::<T>("key")?`
-and `params.get_str("key")?` work directly. Return
+bounded `Vec<T>`. Derive `Field` on server messages handled by `handle_info`.
+Add `params = Params`, `session = Session`, or `connect_params = Connect` to
+the attribute to decode typed mount input. With `connect_params = Connect`,
+the mount input includes `Option<Connect>`, which is `None` on the static
+HTTP render. Return
 `Ok(ViewReady::new(assigns).push_event("name", [("k", v)])?)` to push client
 events, `.reply([("ok", true)])?` to acknowledge an event, or
 `.push_patch` / `.push_navigate` with a checked `InternalRoute`.
@@ -82,9 +71,9 @@ events, `.reply([("ok", true)])?` to acknowledge an event, or
 
 `handle_event` and `handle_info` are `async fn`s. Their `ViewCtx` can call a
 Rust or Elixir service, call any BEAM function, send a message, or sleep,
-without blocking a scheduler thread. `mount` and `handle_params` borrow the
-request data, so they copy out what they need and return `ctx.async_step(...)`
-to do the same.
+without blocking a scheduler thread. Declare `async fn mount` or
+`async fn handle_params` to use the same context after the macro decodes
+the request data into owned input.
 
 Phoenix mounts a page twice: once for the plain HTTP response, and again when
 the browser's WebSocket connects. Only the second process stays alive to
@@ -133,35 +122,25 @@ struct DashboardAssigns {
 
 struct DashboardView;
 
-impl LiveView for DashboardView {
-    const NAME: &'static str = "dashboard";
-    type Assigns = DashboardAssigns;
-    type Event = DashboardEvent;
-    type Info = DashboardInfo;
-
-    fn template() -> &'static Template<DashboardAssigns> {
+#[live_view(name = "dashboard")]
+impl DashboardView {
+    fn render() -> &'static Template<DashboardAssigns> {
         heex!(
             DashboardAssigns,
             "<div><p>{@status}</p><form phx-submit=\"submit\"><input name=\"draft[label]\"/><input name=\"draft[note]\"/><button type=\"submit\">Save</button></form></div>"
         )
     }
 
-    fn mount(
-        _params: Payload<'_>,
-        _session: Payload<'_>,
-        _connect_params: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<DashboardAssigns>, ViewError> {
-        Ok(ctx.async_step(|ctx| {
-            Box::pin(async move {
-                if ctx.connected() {
-                    let topic = "alerts".to_owned();
-                    pubsub::subscribe(ctx, atom("Elixir.MyApp.PubSub"), topic).await?;
-                }
-                Ok(ViewReady::new(DashboardAssigns {
-                    status: "idle".to_owned(),
-                }))
-            })
+    async fn mount(
+        (): (),
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<DashboardAssigns>, LiveViewError> {
+        if ctx.connected() {
+            let topic = "alerts".to_owned();
+            pubsub::subscribe(ctx, atom("Elixir.MyApp.PubSub"), topic).await?;
+        }
+        Ok(ViewReady::new(DashboardAssigns {
+            status: "idle".to_owned(),
         }))
     }
 
@@ -191,7 +170,6 @@ impl LiveView for DashboardView {
     }
 }
 
-register_live_view!(DashboardView);
 
 #[derive(Default)]
 struct AlertRegistry;

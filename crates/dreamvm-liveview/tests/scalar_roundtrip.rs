@@ -25,20 +25,22 @@ impl LiveView for ScalarView {
     type Assigns = Counter;
     type Event = Event;
     type Info = Event;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Counter> {
         heex!(Counter, "<p>{@count}</p>")
     }
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let count = params
             .get_str("count")?
             .parse()
             .map_err(|_| ViewError::invalid_field())?;
-        Ok(ViewStep::ready(Counter { count }))
+        Ok(ViewReady::new(Counter { count }).into())
     }
     async fn handle_event(
         event: Event,
@@ -61,15 +63,17 @@ impl LiveView for LimitView {
     type Assigns = Counter;
     type Event = Event;
     type Info = Event;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Counter> {
         ScalarView::template()
     }
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let kind = params.get_str("kind")?;
         let limit = ProjectionBudget::new(Limits {
             candidate_pairs: 0,
@@ -83,7 +87,7 @@ impl LiveView for LimitView {
         if !matches!(result, Err(err) if err.kind() == ViewErrorKind::LimitExceeded) {
             return Err(ViewError::invalid_field());
         }
-        Ok(ViewStep::ready(Counter { count: 1 }))
+        Ok(ViewReady::new(Counter { count: 1 }).into())
     }
     async fn handle_event(
         _: Event,

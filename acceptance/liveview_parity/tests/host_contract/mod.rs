@@ -117,40 +117,45 @@ impl<const APP: usize> LiveView for AppView<APP> {
     type Assigns = State;
     type Event = Event;
     type Info = Info;
+    type MountInput = Pid;
+    type ParamsInput = ();
     fn template() -> &'static Template<State> {
         heex!(
             State,
             "<section id=\"host\"><p id=\"owner\">{@owner}</p><p id=\"app\">{@app}</p><p id=\"count\">{@count}</p><p id=\"status\">{@status}</p></section>"
         )
     }
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<State>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, State>, ViewError> {
         let mounting = ctx.pid();
-        Ok(ctx.async_step(move |ctx| {
-            Box::pin(async move {
-                let beam_self: Pid = ctx.apply("erlang", "self", &[] as &[i64]).await?;
-                if beam_self != mounting || beam_self != ctx.pid() {
-                    return Err(ViewError::invalid_field().into());
-                }
-                let connected = ctx.connected();
-                if connected {
-                    pubsub::subscribe(ctx, pubsub_name(), app_name(APP).into()).await?;
-                }
-                let request = RequestMessage::Read {
-                    claim: claim(APP).into(),
-                    connected,
-                };
-                let state = exchange(APP, ctx, request).await?;
-                if state.owner != beam_self.to_string() {
-                    return Err(ViewError::invalid_field().into());
-                }
-                Ok(ViewReady::new(state))
-            })
-        }))
+        Ok(MountDecision::Continue(mounting))
+    }
+
+    async fn mount(
+        mounting: Self::MountInput,
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<State>, LiveViewError> {
+        let beam_self: Pid = ctx.apply("erlang", "self", &[] as &[i64]).await?;
+        if beam_self != mounting || beam_self != ctx.pid() {
+            return Err(ViewError::invalid_field().into());
+        }
+        let connected = ctx.connected();
+        if connected {
+            pubsub::subscribe(ctx, pubsub_name(), app_name(APP).into()).await?;
+        }
+        let request = RequestMessage::Read {
+            claim: claim(APP).into(),
+            connected,
+        };
+        let state = exchange(APP, ctx, request).await?;
+        if state.owner != beam_self.to_string() {
+            return Err(ViewError::invalid_field().into());
+        }
+        Ok(ViewReady::new(state))
     }
     async fn handle_event(
         Event::Set { mode, count }: Event,
@@ -956,23 +961,26 @@ impl LiveView for FairView {
     type Assigns = Page;
     type Event = Noop;
     type Info = Noop;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Page> {
         heex!(
             Page,
             "<section><i>{@marker}</i>{@detail}<div>{@rows}</div></section>"
         )
     }
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        Ok(ViewStep::ready(Page {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
+        Ok(ViewReady::new(Page {
             marker: ObservedText("root".into()),
             detail: None,
             rows: KeyedRows::empty(),
-        }))
+        })
+        .into())
     }
     async fn handle_event(
         _: Noop,

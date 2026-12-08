@@ -840,24 +840,48 @@ pub(crate) type StepFuture<'ctx, T> =
 pub(crate) type StepFn<T> =
     Box<dyn for<'ctx, 'inv> FnOnce(&'ctx mut ViewCtx<'inv>) -> StepFuture<'ctx, T> + Send>;
 
-/// Result of [`LiveView::mount`] or [`LiveView::handle_params`].
-pub struct ViewStep<A>(pub(crate) Step<A>);
-
-pub(crate) enum Step<A> {
-    Ready(Box<ViewReady<A>>),
-    Async(StepFn<ViewReady<A>>),
+/// Result of [`LiveView::prepare_mount`].
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the synchronous reply inline"
+)]
+pub enum MountDecision<I, A> {
+    /// Complete mount on the calling process's current turn.
+    Ready(ViewReady<A>),
+    /// Pass owned input to the async mount callback.
+    Continue(I),
 }
 
-impl<A> ViewStep<A> {
-    /// Finish the callback with no outgoing effects.
-    pub fn ready(assigns: A) -> Self {
-        ViewReady::new(assigns).into()
+impl<I, A> From<ViewReady<A>> for MountDecision<I, A> {
+    fn from(ready: ViewReady<A>) -> Self {
+        Self::Ready(ready)
     }
 }
 
-impl<A> From<ViewReady<A>> for ViewStep<A> {
+/// Result of [`LiveView::prepare_params`].
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the synchronous reply inline"
+)]
+pub enum ParamsDecision<I, A> {
+    /// Preserve socket assigns. Any flash queued during preparation still applies.
+    Unchanged,
+    /// Complete the route change on the calling process's current turn.
+    Ready(ViewReady<A>),
+    /// Pass the owned route and assigns to the async params callback.
+    Continue {
+        /// Application input projected during preparation.
+        input: I,
+        /// Validated internal route.
+        route: InternalRoute,
+        /// Current socket-owned assigns.
+        assigns: A,
+    },
+}
+
+impl<I, A> From<ViewReady<A>> for ParamsDecision<I, A> {
     fn from(ready: ViewReady<A>) -> Self {
-        Self(Step::Ready(Box::new(ready)))
+        Self::Ready(ready)
     }
 }
 
@@ -912,18 +936,17 @@ impl<T> HostAssign<T> {
     }
 }
 
-/// Read-only context for [`LiveView::mount`] and [`LiveView::handle_params`].
+/// Scoped context for [`LiveView::prepare_mount`] and [`LiveView::prepare_params`].
 ///
-/// Those callbacks borrow the Phoenix process's heap, so they cannot call BEAM
-/// code directly. Copy out what the call needs and return
-/// [`async_step`](Self::async_step).
+/// These callbacks borrow the Phoenix process's heap. Pass owned input in a
+/// continuation decision to call BEAM code from the async callback.
 pub struct MountCtx<'a> {
     pub(crate) pid: &'a Pid,
     pub(crate) connected: bool,
     pub(crate) live_action: Option<String>,
     pub(crate) budget: &'a ProjectionBudget,
-    pub(crate) flash_ops: std::cell::RefCell<Vec<FlashOp>>,
-    pub(crate) discarded_flash_cost: std::cell::Cell<(usize, usize)>,
+    pub(crate) flash_ops: Vec<FlashOp>,
+    pub(crate) discarded_flash_cost: (usize, usize),
     pub(crate) host_assigns: Option<crate::MapValueRef<'a>>,
 }
 
@@ -1018,7 +1041,7 @@ impl MountCtx<'_> {
     /// # Errors
     /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
     pub fn put_flash(
-        &self,
+        &mut self,
         kind: impl AsRef<str>,
         message: impl AsRef<str>,
     ) -> Result<(), ViewError> {
@@ -1026,7 +1049,7 @@ impl MountCtx<'_> {
         self.budget.nodes(crate::dispatch::FLASH_PUT_NODES)?;
         crate::dispatch::admit_text(kind, self.budget)?;
         crate::dispatch::admit_text(message, self.budget)?;
-        let mut ops = self.flash_ops.borrow_mut();
+        let ops = &mut self.flash_ops;
         ops.try_reserve(1)
             .map_err(|_| ViewError::allocation_refused())?;
         ops.push(FlashOp::Put(kind.to_owned(), message.to_owned()));
@@ -1037,16 +1060,14 @@ impl MountCtx<'_> {
     ///
     /// # Errors
     /// Returns a typed size/work limit if the budget is exhausted.
-    pub fn clear_flash(&self) -> Result<(), ViewError> {
+    pub fn clear_flash(&mut self) -> Result<(), ViewError> {
         self.budget.nodes(crate::dispatch::FLASH_CLEAR_NODES)?;
-        let mut ops = self.flash_ops.borrow_mut();
-        let mut cost = self.discarded_flash_cost.get();
+        let ops = &mut self.flash_ops;
         for op in ops.iter() {
             let (n, b) = crate::dispatch::flash_op_cost(op);
-            cost.0 += n;
-            cost.1 += b;
+            self.discarded_flash_cost.0 += n;
+            self.discarded_flash_cost.1 += b;
         }
-        self.discarded_flash_cost.set(cost);
         ops.clear();
         ops.try_reserve(1)
             .map_err(|_| ViewError::allocation_refused())?;
@@ -1058,69 +1079,20 @@ impl MountCtx<'_> {
     ///
     /// # Errors
     /// Returns a typed size/work limit or [`crate::ViewErrorKind::AllocationRefused`] before queueing.
-    pub fn clear_flash_key(&self, kind: impl AsRef<str>) -> Result<(), ViewError> {
+    pub fn clear_flash_key(&mut self, kind: impl AsRef<str>) -> Result<(), ViewError> {
         let kind = kind.as_ref();
         self.budget.nodes(crate::dispatch::FLASH_CLEAR_KEY_NODES)?;
         crate::dispatch::admit_text(kind, self.budget)?;
-        let mut ops = self.flash_ops.borrow_mut();
+        let ops = &mut self.flash_ops;
         ops.try_reserve(1)
             .map_err(|_| ViewError::allocation_refused())?;
         ops.push(FlashOp::ClearKey(kind.to_owned()));
         Ok(())
     }
 
-    pub(crate) fn take_flash_ops(&self) -> Vec<FlashOp> {
-        self.flash_ops.take()
-    }
-
-    pub(crate) fn discarded_flash_cost(&self) -> (usize, usize) {
-        self.discarded_flash_cost.get()
-    }
-
     /// Start a result using this view's effect staging limits.
     pub fn view_ready<A>(&self, assigns: A) -> ViewReady<A> {
         ViewReady::with_limits(assigns, self.budget.limits)
-    }
-
-    /// Finish the callback with its queued flash effects.
-    pub fn ready<A>(&self, assigns: A) -> ViewStep<A> {
-        let mut result = self.view_ready(assigns);
-        result.effects.flash_ops = self.take_flash_ops();
-        result.effects.discarded_flash_cost = self.discarded_flash_cost.take();
-        result.into()
-    }
-
-    /// Finish the callback in an async step that can call BEAM code and
-    /// services. `step` owns everything it captures.
-    ///
-    /// ```
-    /// # use dreamvm_liveview::prelude::*;
-    /// # use std::time::Duration;
-    /// # #[derive(Assigns)]
-    /// # struct Page { ready: bool }
-    /// # fn mount(ctx: &MountCtx<'_>) -> ViewStep<Page> {
-    /// ctx.async_step(|ctx| Box::pin(async move {
-    ///     ctx.sleep(Duration::from_millis(1)).await?;
-    ///     Ok(ViewReady::new(Page { ready: true }))
-    /// }))
-    /// # }
-    /// ```
-    pub fn async_step<A, F>(&self, step: F) -> ViewStep<A>
-    where
-        A: Assigns + Send + 'static,
-        F: for<'ctx, 'inv> FnOnce(
-                &'ctx mut ViewCtx<'inv>,
-            ) -> Pin<
-                Box<dyn Future<Output = Result<ViewReady<A>, LiveViewError>> + Send + 'ctx>,
-            > + Send
-            + 'static,
-    {
-        let mut pending_flash = self.take_flash_ops();
-        ViewStep(Step::Async(Box::new(move |ctx| {
-            pending_flash.append(&mut ctx.effects.flash_ops);
-            ctx.effects.flash_ops = pending_flash;
-            step(ctx)
-        })))
     }
 }
 
@@ -1442,8 +1414,9 @@ impl AsyncProcessImportHost for ViewCtx<'_> {
 
 /// Typed callbacks on Phoenix's original process.
 ///
-/// Implement the async callbacks as ordinary `async fn`s. One that never awaits
-/// finishes in the same turn.
+/// Return a ready decision during preparation to finish in the current turn.
+/// A continuation moves owned input into an ordinary `async fn` on the same
+/// Phoenix process.
 pub trait LiveView: Send + Sync + Sized + 'static {
     /// Name that `use DreamVM.LiveView, view: "..."` selects.
     const NAME: &'static str;
@@ -1453,6 +1426,11 @@ pub trait LiveView: Send + Sync + Sized + 'static {
     type Event: LiveEvent + Send + 'static;
     /// Ordinary atom or `{tag, record}` server messages.
     type Info: Field + Send + 'static;
+    /// Owned data passed to async mount.
+    type MountInput: Send + 'static;
+    /// Owned data passed to async route handling.
+    type ParamsInput: Send + 'static;
+
     /// Compiled checked template.
     fn template() -> &'static Template<Self::Assigns>;
 
@@ -1476,12 +1454,24 @@ pub trait LiveView: Send + Sync + Sized + 'static {
     ///
     /// # Errors
     /// Returns the application callback or bounded field error; Phoenix handles it through its ordinary callback failure lifecycle.
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         session: Payload<'_>,
         connect_params: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError>;
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError>;
+
+    /// Run mount when preparation returns [`MountDecision::Continue`].
+    ///
+    /// # Errors
+    /// Returns a callback error. The default rejects a continuation.
+    fn mount<'ctx, 'inv>(
+        input: Self::MountInput,
+        ctx: &'ctx mut ViewCtx<'inv>,
+    ) -> impl Future<Output = Result<ViewReady<Self::Assigns>, LiveViewError>> + Send + 'ctx {
+        let _ = (input, ctx);
+        std::future::ready(Err(ViewError::invalid_field().into()))
+    }
 
     /// Handle one declared browser event with owned temporary assigns.
     ///
@@ -1491,7 +1481,10 @@ pub trait LiveView: Send + Sync + Sized + 'static {
         event: Self::Event,
         assigns: Self::Assigns,
         ctx: &'ctx mut ViewCtx<'inv>,
-    ) -> impl Future<Output = Result<ViewReady<Self::Assigns>, LiveViewError>> + Send + 'ctx;
+    ) -> impl Future<Output = Result<ViewReady<Self::Assigns>, LiveViewError>> + Send + 'ctx {
+        let _ = (event, assigns, ctx);
+        std::future::ready(Err(ViewError::invalid_field().into()))
+    }
 
     /// Handle a declared server notification. Unknown tags are ignored by dispatch.
     ///
@@ -1510,13 +1503,27 @@ pub trait LiveView: Send + Sync + Sized + 'static {
     ///
     /// # Errors
     /// Returns a route, projection or application callback error before publication.
-    fn handle_params(
+    fn prepare_params(
         params: Payload<'_>,
         route: InternalRoute,
         assigns: Self::Assigns,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        let _ = (params, route);
-        Ok(ctx.ready(assigns))
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<ParamsDecision<Self::ParamsInput, Self::Assigns>, ViewError> {
+        let _ = (params, route, assigns, ctx);
+        Ok(ParamsDecision::Unchanged)
+    }
+
+    /// Handle the route when preparation returns [`ParamsDecision::Continue`].
+    ///
+    /// # Errors
+    /// Returns a callback error before any assigns or effects are published.
+    fn handle_params<'ctx, 'inv>(
+        input: Self::ParamsInput,
+        route: InternalRoute,
+        assigns: Self::Assigns,
+        ctx: &'ctx mut ViewCtx<'inv>,
+    ) -> impl Future<Output = Result<ViewReady<Self::Assigns>, LiveViewError>> + Send + 'ctx {
+        let _ = (input, route);
+        std::future::ready(Ok(ctx.ready(assigns)))
     }
 }

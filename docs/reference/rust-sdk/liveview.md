@@ -301,15 +301,26 @@ any other shape reports a generic `WrongType`.
 
 | Callback | Context | Returns |
 | --- | --- | --- |
-| `mount`, `handle_params` | `&MountCtx<'_>`: `pid`, `connected`, `budget`, `ready`, `async_step` | `Result<ViewStep<Assigns>, ViewError>` |
-| `async handle_event`, `async handle_info`, and the closure given to `async_step` | `&mut ViewCtx<'_>` | `Result<ViewReady<Assigns>, LiveViewError>` |
+| `prepare_mount`, `prepare_params` | `&mut MountCtx<'_>` | `Result<MountDecision<MountInput, Assigns>, ViewError>` or `Result<ParamsDecision<ParamsInput, Assigns>, ViewError>` |
+| Async `mount`, `handle_params`, `handle_event`, `handle_info` | `&mut ViewCtx<'_>` | `Result<ViewReady<Assigns>, LiveViewError>` |
 
-- **`MountCtx`:** `mount` and `handle_params` borrow `Payload` values from the
-  Phoenix process's heap. `ctx.ready(assigns)` finishes the callback;
-  `ViewStep::from(view_ready)` does the same with outgoing effects.
-  `ctx.async_step(|ctx| Box::pin(async move { .. }))` finishes it in a step
-  that can await. The closure must own everything it captures, so capturing a
-  `Payload` or the `MountCtx` is a compile error.
+`#[live_view]` implements the trait and registers the view from an inherent
+impl. Declare `render() -> &'static Template<Assigns>` and `mount(input, ctx)`.
+The attribute decodes `params`, `session`, and `connect_params` in that order.
+Mount receives `()` for zero declarations, a single value for one, and a
+tuple for multiple. The connect params value is `Option<C>`. A disconnected
+mount gets `None`. A connected mount decodes `C` and checks its required fields.
+An optional `handle_params(input, route, assigns, ctx)` gets the declared
+`route_params` type, or `()`. A synchronous handler receives `MountCtx`.
+An async handler receives `ViewCtx`.
+
+- **`MountCtx`:** The preparation callbacks can read scoped `Payload` values
+  with `get` and `decode`. A `Ready` decision publishes the result in the
+  calling process's turn. A `Continue` decision hands owned input to the
+  async callback. `ParamsDecision::Unchanged` leaves socket assigns in place.
+  Linked ready decisions encode on the caller's heap. Dev-reload leaf
+  callbacks return through the host's finish path with the same wire reply
+  and paired render generation.
 - **Host assigns:** `ctx.host_assign::<T>("key")` reads a host-side socket
   assign by atom key. Absent keys invoke `T::missing` (`Option<T>` yields
   `Ok(None)`; required types fail). `ctx.try_host_assign::<T>("key")` returns
@@ -318,9 +329,9 @@ any other shape reports a generic `WrongType`.
   return `ViewErrorKind::InvalidField`. Available in `mount` and `handle_params`.
 - **Flash ops:** `ctx.put_flash("kind", "message")`, `ctx.clear_flash()`, and
   `ctx.clear_flash_key("kind")` queue ordered `FlashOp` values applied by the
-  adapter before navigation. Both `ctx.ready(assigns)` and `async_step` carry
-  flash ops automatically, including ops queued after `async_step` returns.
-  `ViewReady::clear_flash()` replaces earlier queued ops.
+  adapter before navigation. Preparation queues carry into ready,
+  unchanged, and async replies. `ViewReady::clear_flash()` replaces earlier
+  queued ops.
 - **Live action:** `ctx.live_action()` returns the atom name from
   `socket.assigns.live_action`, or `None` when the route declares no action.
   Available in `MountCtx` (mount, handle_params) and `ViewCtx` (handle_event,

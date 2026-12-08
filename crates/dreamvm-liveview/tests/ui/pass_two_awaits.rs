@@ -11,26 +11,31 @@ impl LiveView for View {
     type Assigns = Page;
     type Event = NoEvent;
     type Info = NoInfo;
+    type MountInput = String;
+    type ParamsInput = ();
 
     fn template() -> &'static Template<Page> {
         template()
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Page>, ViewError> {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
         let title = params.get::<String>("title")?;
-        Ok(ctx.async_step(move |ctx| {
-            Box::pin(async move {
-                ctx.sleep(Duration::ZERO).await?;
-                let node: String = ctx.apply("erlang", "node", &[] as &[i64]).await?;
-                Ok(ViewReady::new(Page {
-                    title: title + &node,
-                }))
-            })
+        Ok(MountDecision::Continue(title))
+    }
+
+    async fn mount(
+        title: Self::MountInput,
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<Page>, LiveViewError> {
+        ctx.sleep(Duration::ZERO).await?;
+        let node: String = ctx.apply("erlang", "node", &[] as &[i64]).await?;
+        Ok(ViewReady::new(Page {
+            title: title + &node,
         }))
     }
 

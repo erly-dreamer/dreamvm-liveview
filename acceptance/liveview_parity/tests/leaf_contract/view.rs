@@ -82,6 +82,8 @@ impl LiveView for LeafView {
     type Assigns = Page;
     type Event = Event;
     type Info = Info;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<Page> {
         heex!(
@@ -90,27 +92,30 @@ impl LiveView for LeafView {
         )
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Page>, ViewError> {
-        Ok(ctx.async_step(move |ctx| {
-            Box::pin(async move {
-                if ctx.connected() {
-                    let name = atom("Elixir.Tokenboard.PubSub");
-                    pubsub::subscribe(ctx, name, "leaf".into()).await?;
-                }
-                let pair = Pair { count: 1, total: 2 };
-                let rows = KeyedRows::new(vec![(RowKey::from("row"), pair)])?;
-                Ok(ViewReady::new(Page {
-                    COUNT: 1,
-                    total: 2,
-                    status: "mounted".into(),
-                    rows,
-                }))
-            })
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Page>, ViewError> {
+        Ok(MountDecision::Continue(()))
+    }
+
+    async fn mount(
+        (): Self::MountInput,
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<Page>, LiveViewError> {
+        if ctx.connected() {
+            let name = atom("Elixir.Tokenboard.PubSub");
+            pubsub::subscribe(ctx, name, "leaf".into()).await?;
+        }
+        let pair = Pair { count: 1, total: 2 };
+        let rows = KeyedRows::new(vec![(RowKey::from("row"), pair)])?;
+        Ok(ViewReady::new(Page {
+            COUNT: 1,
+            total: 2,
+            status: "mounted".into(),
+            rows,
         }))
     }
 

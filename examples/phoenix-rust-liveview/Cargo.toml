@@ -1,0 +1,7 @@
+[workspace]
+members = ["native/pulse_views"]
+resolver = "3"
+
+[patch.crates-io]
+dreamvm = { path = "../../../dreamvm/crates/dreamvm" }
+dreamvm-core-bif = { path = "../../../dreamvm/crates/dreamvm-core-bif" }

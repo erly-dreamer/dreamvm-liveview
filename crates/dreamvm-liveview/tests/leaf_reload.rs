@@ -105,10 +105,12 @@ impl LiveView for View{index} {{
     type Assigns = Counts;
     type Event = NoEvent;
     type Info = NoInfo;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Counts> {{ heex!(Counts, "<p>{{@{field}}}</p>") }}
-    fn mount(_: Payload<'_>, _: Payload<'_>, _: Payload<'_>, ctx: &MountCtx<'_>)
-        -> Result<ViewStep<Counts>, ViewError> {{
-        Ok(ctx.ready(Counts {{ count: 1, total: 2 }}))
+    fn prepare_mount(_: Payload<'_>, _: Payload<'_>, _: Payload<'_>, ctx: &mut MountCtx<'_>)
+        -> Result<MountDecision<Self::MountInput, Counts>, ViewError> {{
+        Ok(ctx.view_ready(Counts {{ count: 1, total: 2 }}).into())
     }}
     async fn handle_event(event: NoEvent, _: Counts, _: &mut ViewCtx<'_>)
         -> Result<ViewReady<Counts>, LiveViewError> {{ match event {{}} }}
@@ -146,11 +148,13 @@ impl LiveView for Gated {{
     type Assigns = Page;
     type Event = Event;
     type Info = NoInfo;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Page> {{
         heex!(Page, r#"<div id="{field}" phx-update="stream">{{@items}}</div>"#)
     }}
-    fn mount(_: Payload<'_>, _: Payload<'_>, _: Payload<'_>, _: &MountCtx<'_>)
-        -> Result<ViewStep<Page>, ViewError> {{
+    fn prepare_mount(_: Payload<'_>, _: Payload<'_>, _: Payload<'_>, _: &mut MountCtx<'_>)
+        -> Result<MountDecision<Self::MountInput, Page>, ViewError> {{
         Ok(ViewReady::new(Page {{ {field}: 1, items: LiveStream::new() }})
             .stream(Page::ITEMS, [("row-1", Row {{ value: 1 }})], StreamInsert::default())?
             .into())

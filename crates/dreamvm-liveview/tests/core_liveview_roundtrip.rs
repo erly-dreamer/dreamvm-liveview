@@ -16,7 +16,7 @@
 use dreamvm::__private::TurnByteScratch;
 use dreamvm::__private::core_bif::{
     BifErr, BifVal, CoreBifEnv, CoreBifRegistration, PreparedReentrantBox, ReentrantBifEntry,
-    ReentrantBifSchedule, ReentrantStartErr, RegionOwnerBifExt,
+    ReentrantBifSchedule, ReentrantStartErr, ReentrantStartOutcome, RegionOwnerBifExt,
 };
 use dreamvm::__private::core_heap::RegionOwner;
 use dreamvm::__private::core_heap::binary::{alloc_binary_raw, read_binary};
@@ -70,6 +70,8 @@ impl LiveView for DashboardView {
     type Assigns = DashboardAssigns;
     type Event = DashboardEvent;
     type Info = DashboardEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<DashboardAssigns> {
         heex!(
@@ -78,12 +80,12 @@ impl LiveView for DashboardView {
         )
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         session: Payload<'_>,
         _connect: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let initial = params.get::<i64>("initial")?;
         let title = session.get_str("title")?;
         let flag = params.get::<bool>("flag")?;
@@ -101,7 +103,7 @@ impl LiveView for DashboardView {
                 ],
             )?;
         }
-        Ok(ViewStep::from(ready))
+        Ok(ready.into())
     }
 
     async fn handle_event(
@@ -186,7 +188,8 @@ inventory::submit! {
             schedule: ReentrantBifSchedule::Async,
             start: |_, args, _, _, _| {
                 let id = args[0].raw(dreamvm_core_bif::BIF_RAW).as_small().and_then(|id| u64::try_from(id).ok());
-                id.and_then(|id| STARTED.lock().unwrap().as_mut()?.remove(&id))
+                id.and_then(|id| STARTED.lock().ok()?.as_mut()?.remove(&id))
+                    .map(ReentrantStartOutcome::Parked)
                     .ok_or(ReentrantStartErr::Fast(BifErr::BadArg))
             },
             error_info_module: None,
@@ -239,7 +242,8 @@ fn invoke_core_bif<'call>(
             .map(|w| w.raw(BIF_RAW));
     };
     let started = match (entry.start)(&mut env, &vals, self_pid, 0, entry.dev_entry_id) {
-        Ok(started) => started,
+        Ok(ReentrantStartOutcome::Parked(started)) => started,
+        Ok(ReentrantStartOutcome::SyncReady(raw)) => return Ok(raw),
         Err(ReentrantStartErr::Fast(err)) => return Err(err),
         Err(ReentrantStartErr::Panicked(msg)) => panic!("callback panicked: {msg}"),
     };
@@ -933,21 +937,24 @@ impl LiveView for ZetaAlphaView {
     type Assigns = ZetaAlphaAssigns;
     type Event = ZetaAlphaEvent;
     type Info = ZetaAlphaEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<ZetaAlphaAssigns> {
         heex!(ZetaAlphaAssigns, "<div>{@alpha}:{@zeta}</div>")
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _session: Payload<'_>,
         _connect: Payload<'_>,
-        _ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        Ok(ViewStep::ready(ZetaAlphaAssigns {
+        _ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
+        Ok(ViewReady::new(ZetaAlphaAssigns {
             alpha: params.get_str("alpha")?,
             zeta: params.get::<i64>("zeta")?,
-        }))
+        })
+        .into())
     }
 
     async fn handle_event(
@@ -1311,19 +1318,21 @@ impl LiveView for StaticAndBoundaryView {
     type Assigns = EmptyAssigns;
     type Event = StaticEvent;
     type Info = StaticEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<EmptyAssigns> {
         heex!(EmptyAssigns, "<p>static only</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         BOUNDARY_MOUNTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(ViewStep::ready(EmptyAssigns {}))
+        Ok(ViewReady::new(EmptyAssigns {}).into())
     }
 
     async fn handle_event(
@@ -1485,23 +1494,26 @@ impl LiveView for SubBinView {
     type Assigns = SingleStrAssign;
     type Event = SubBinEvent;
     type Info = SubBinEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<SingleStrAssign> {
         heex!(SingleStrAssign, "<p>{@text}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         session: Payload<'_>,
         _: Payload<'_>,
-        _ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        _ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let mode = session.get_str("mode")?;
         if mode == "oob_key" {
             let err = params.get_str("needle").unwrap_err();
-            return Ok(ViewStep::ready(SingleStrAssign {
+            return Ok(ViewReady::new(SingleStrAssign {
                 text: err.to_string(),
-            }));
+            })
+            .into());
         }
         if mode == "rows_cap" {
             let wide = ProjectionBudget::new(Limits {
@@ -1511,12 +1523,13 @@ impl LiveView for SubBinView {
             let err = params
                 .get_with_budget::<KeyedRows<SingleStrAssign>>("rows", &wide)
                 .unwrap_err();
-            return Ok(ViewStep::ready(SingleStrAssign {
+            return Ok(ViewReady::new(SingleStrAssign {
                 text: err.to_string(),
-            }));
+            })
+            .into());
         }
         let val = params.get_str("shifted_key")?;
-        Ok(ViewStep::ready(SingleStrAssign { text: val }))
+        Ok(ViewReady::new(SingleStrAssign { text: val }).into())
     }
 
     async fn handle_event(

@@ -30,17 +30,19 @@ impl LiveView for FlashView {
     type Assigns = FlashAssigns;
     type Event = FlashEvent;
     type Info = FlashEvent;
+    type MountInput = String;
+    type ParamsInput = ();
 
     fn template() -> &'static Template<FlashAssigns> {
         heex!(FlashAssigns, "<p>{@action}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         params: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let action: String = params.get("action")?;
         match action.as_str() {
             "fifo" => {
@@ -60,15 +62,7 @@ impl LiveView for FlashView {
             }
             "async_carry" => {
                 ctx.put_flash("info", "sync_first")?;
-                return Ok(ctx.async_step(move |ctx| {
-                    Box::pin(async move {
-                        ctx.put_flash("info", "async_second")?;
-                        Ok(ViewReady::new(FlashAssigns {
-                            action: "async_carry".into(),
-                            payload: vec![],
-                        }))
-                    })
-                }));
+                return Ok(MountDecision::Continue(action));
             }
             "ctx_put_then_builder_clear" => {
                 ctx.put_flash("info", "doomed")?;
@@ -79,32 +73,14 @@ impl LiveView for FlashView {
                 .clear_flash()?
                 .into());
             }
-            "post_async_flash" => {
+            "prepare_then_async_flash" => {
                 ctx.put_flash("info", "pre_async")?;
-                let step = ctx.async_step(move |ctx| {
-                    Box::pin(async move {
-                        ctx.put_flash("info", "in_async")?;
-                        Ok(ViewReady::new(FlashAssigns {
-                            action: "post_async_flash".into(),
-                            payload: vec![],
-                        }))
-                    })
-                });
-                ctx.put_flash("info", "post_async")?;
-                return Ok(step);
+                ctx.put_flash("info", "end_prepare")?;
+                return Ok(MountDecision::Continue(action));
             }
-            "async_clear_after_step" => {
+            "async_clear" => {
                 ctx.put_flash("info", "doomed")?;
-                let step = ctx.async_step(move |_ctx| {
-                    Box::pin(async move {
-                        Ok(ViewReady::new(FlashAssigns {
-                            action: "async_clear_after_step".into(),
-                            payload: vec![],
-                        }))
-                    })
-                });
-                ctx.clear_flash()?;
-                return Ok(step);
+                return Ok(MountDecision::Continue(action));
             }
             "discarded_flash_mount_ctx_ready" => {
                 let big = "a".repeat(60_000);
@@ -119,33 +95,9 @@ impl LiveView for FlashView {
                     ctx.put_flash("info", &big)?;
                 }
                 ctx.clear_flash()?;
-                return Ok(ctx.async_step(move |ctx| {
-                    Box::pin(async move {
-                        let big = "b".repeat(60_000);
-                        for _ in 0..10 {
-                            ctx.put_flash("info", &big)?;
-                        }
-                        Ok(ViewReady::new(FlashAssigns {
-                            action: "discarded_flash_cross_stage".into(),
-                            payload: vec![],
-                        }))
-                    })
-                }));
+                return Ok(MountDecision::Continue(action));
             }
-            "discarded_flash_cross_stage_control" => {
-                return Ok(ctx.async_step(move |ctx| {
-                    Box::pin(async move {
-                        let big = "b".repeat(60_000);
-                        for _ in 0..10 {
-                            ctx.put_flash("info", &big)?;
-                        }
-                        Ok(ViewReady::new(FlashAssigns {
-                            action: "discarded_flash_cross_stage_control".into(),
-                            payload: vec![],
-                        }))
-                    })
-                }));
-            }
+            "discarded_flash_cross_stage_control" => return Ok(MountDecision::Continue(action)),
             "discarded_flash_builder" => {
                 let payload: Vec<String> = (0..10).map(|_| "p".repeat(50_000)).collect();
                 let big = "a".repeat(60_000);
@@ -169,7 +121,30 @@ impl LiveView for FlashView {
             }
             _ => {}
         }
-        Ok(ctx.ready(FlashAssigns {
+        Ok(ctx
+            .view_ready(FlashAssigns {
+                action,
+                payload: vec![],
+            })
+            .into())
+    }
+
+    async fn mount(
+        action: String,
+        ctx: &mut ViewCtx<'_>,
+    ) -> Result<ViewReady<FlashAssigns>, LiveViewError> {
+        match action.as_str() {
+            "async_carry" => ctx.put_flash("info", "async_second")?,
+            "prepare_then_async_flash" => ctx.put_flash("info", "in_async")?,
+            "async_clear" => ctx.clear_flash()?,
+            _ => {
+                let big = "b".repeat(60_000);
+                for _ in 0..10 {
+                    ctx.put_flash("info", &big)?;
+                }
+            }
+        }
+        Ok(ViewReady::new(FlashAssigns {
             action,
             payload: vec![],
         }))
@@ -265,7 +240,7 @@ fn clear_flash_key_removes_specific_key() {
 }
 
 #[test]
-fn sync_flash_carries_into_async_step() {
+fn prepare_flash_carries_into_async_mount() {
     let vm = Vm::start_blocking(VmConfig::new()).unwrap();
     let ops = mount_with_action(&vm, "async_carry");
     assert_eq!(ops.len(), 2);
@@ -291,9 +266,9 @@ fn sync_ctx_flash_then_builder_clear_emits_only_clear() {
 }
 
 #[test]
-fn post_async_step_flash_is_preserved() {
+fn prepare_flash_keeps_fifo_order_in_async_mount() {
     let vm = Vm::start_blocking(VmConfig::new()).unwrap();
-    let ops = mount_with_action(&vm, "post_async_flash");
+    let ops = mount_with_action(&vm, "prepare_then_async_flash");
     assert_eq!(ops.len(), 3);
     assert_eq!(
         decode_flash_put(&ops[0]),
@@ -301,7 +276,7 @@ fn post_async_step_flash_is_preserved() {
     );
     assert_eq!(
         decode_flash_put(&ops[1]),
-        ("info".into(), "post_async".into())
+        ("info".into(), "end_prepare".into())
     );
     assert_eq!(
         decode_flash_put(&ops[2]),
@@ -311,9 +286,9 @@ fn post_async_step_flash_is_preserved() {
 }
 
 #[test]
-fn mount_ctx_put_then_async_step_then_clear_emits_only_clear() {
+fn async_mount_clear_preserves_only_clear() {
     let vm = Vm::start_blocking(VmConfig::new()).unwrap();
-    let ops = mount_with_action(&vm, "async_clear_after_step");
+    let ops = mount_with_action(&vm, "async_clear");
     assert_eq!(ops.len(), 1);
     let first: Atom = ops[0].decode().unwrap();
     assert_eq!(first, atom("clear"));
@@ -398,29 +373,31 @@ impl LiveView for ActionView {
     type Assigns = ActionAssigns;
     type Event = FlashEvent;
     type Info = FlashEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<ActionAssigns> {
         heex!(ActionAssigns, "<p>{@action_name}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
         let action_name = ctx.live_action().unwrap_or("none").to_owned();
-        Ok(ViewStep::ready(ActionAssigns { action_name }))
+        Ok(ViewReady::new(ActionAssigns { action_name }).into())
     }
 
-    fn handle_params(
+    fn prepare_params(
         _: Payload<'_>,
         _: InternalRoute,
         _: ActionAssigns,
-        ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
+        ctx: &mut MountCtx<'_>,
+    ) -> Result<ParamsDecision<Self::ParamsInput, Self::Assigns>, ViewError> {
         let action_name = ctx.live_action().unwrap_or("none").to_owned();
-        Ok(ViewStep::ready(ActionAssigns { action_name }))
+        Ok(ViewReady::new(ActionAssigns { action_name }).into())
     }
 
     async fn handle_event(
@@ -816,20 +793,23 @@ impl LiveView for ManualView {
     type Assigns = ManualAssigns;
     type Event = FlashEvent;
     type Info = FlashEvent;
+    type MountInput = ();
+    type ParamsInput = ();
 
     fn template() -> &'static Template<ManualAssigns> {
         heex!(ManualAssigns, "<p>{@real_field}</p>")
     }
 
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _ctx: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        Ok(ViewStep::ready(ManualAssigns {
+        _ctx: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
+        Ok(ViewReady::new(ManualAssigns {
             real_field: "hello".into(),
-        }))
+        })
+        .into())
     }
 
     async fn handle_event(

@@ -39,22 +39,25 @@ impl LiveView for StructuralView {
     type Assigns = Page;
     type Event = Event;
     type Info = Event;
+    type MountInput = ();
+    type ParamsInput = ();
     fn template() -> &'static Template<Page> {
         heex!(
             Page,
             "<section>{@detail}<table><tbody>{@rows}</tbody></table></section>"
         )
     }
-    fn mount(
+    fn prepare_mount(
         _: Payload<'_>,
         _: Payload<'_>,
         _: Payload<'_>,
-        _: &MountCtx<'_>,
-    ) -> Result<ViewStep<Self::Assigns>, ViewError> {
-        Ok(ViewStep::ready(Page {
+        _: &mut MountCtx<'_>,
+    ) -> Result<MountDecision<Self::MountInput, Self::Assigns>, ViewError> {
+        Ok(ViewReady::new(Page {
             detail: None,
             rows: KeyedRows::empty(),
-        }))
+        })
+        .into())
     }
     async fn handle_event(
         _: Event,
