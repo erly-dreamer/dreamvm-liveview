@@ -197,14 +197,14 @@ pub fn assert_lifecycle(vm: &Vm, app: &'static str, scratch: &Path) -> u64 {
     let (holding, held) = mpsc::channel();
     let service = vm
         .node()
-        .spawn_named_service_once_blocking(
-            atom(SERVICE),
+        .spawn_service_once_with_blocking(
             Service {
                 app,
                 accepted: 0,
                 held: None,
                 holding,
             },
+            dreamvm::process::OnceServiceOptions::named(atom(SERVICE)),
         )
         .unwrap();
 

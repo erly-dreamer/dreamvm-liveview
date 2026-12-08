@@ -314,7 +314,10 @@ fn leaf_views_reload_independently_and_keep_old_render_closures() {
 fn suspended_callback_keeps_its_generation(vm: &Vm, leaves: &leaf::Leaves) {
     let (callers, waiting) = mpsc::channel();
     vm.node()
-        .spawn_named_service_once_blocking(atom("gate"), GateService(callers))
+        .spawn_service_once_with_blocking(
+            GateService(callers),
+            dreamvm::process::OnceServiceOptions::named(atom("gate")),
+        )
         .unwrap();
     let load = |field| {
         let source = gated_view(field);

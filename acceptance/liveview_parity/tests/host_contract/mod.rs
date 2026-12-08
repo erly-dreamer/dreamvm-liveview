@@ -481,13 +481,13 @@ impl Fixture {
         let (sender, observed) = mpsc::sync_channel(64);
         for (app, facts) in facts.iter().enumerate() {
             vm.node()
-                .spawn_named_service_once_blocking(
-                    service_name(app),
+                .spawn_service_once_with_blocking(
                     Service {
                         app,
                         facts: Arc::clone(facts),
                         observed: sender.clone(),
                     },
+                    dreamvm::process::OnceServiceOptions::named(service_name(app)),
                 )
                 .unwrap();
         }

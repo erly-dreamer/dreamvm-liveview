@@ -86,7 +86,7 @@ impl HandleCall<CollectorRequest> for TelemetryCollector {
     }
 }
 
-fn start_collector(_args: &Vec<OwnedTerm>) -> ServiceSpec {
+fn start_collector(_args: Vec<OwnedTerm>) -> ServiceSpec {
     ServiceSpec::typed(|| TelemetryCollector { round: 1 })
 }
 

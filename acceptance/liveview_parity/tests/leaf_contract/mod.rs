@@ -80,7 +80,10 @@ fn leaf_callbacks_and_reloads_keep_phoenix_diffs_correct() {
     let (vm, port, pki) = boot(VmConfig::enable_dev_reload);
     let (callers, waiting) = mpsc::channel();
     vm.node()
-        .spawn_named_service_once_blocking(atom("leaf_gate"), GateService(callers))
+        .spawn_service_once_with_blocking(
+            GateService(callers),
+            dreamvm::process::OnceServiceOptions::named(atom("leaf_gate")),
+        )
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {

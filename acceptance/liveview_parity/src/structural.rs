@@ -164,11 +164,11 @@ impl HandleCall<RequestMessage> for Service {
     }
 }
 pub(super) fn start(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
-    node.spawn_named_service_once_blocking(
-        atom(HOST),
+    node.spawn_service_once_with_blocking(
         Service {
             prefix: Arc::from("host: "),
         },
+        dreamvm::process::OnceServiceOptions::named(atom(HOST)),
     )?;
     Ok(())
 }
