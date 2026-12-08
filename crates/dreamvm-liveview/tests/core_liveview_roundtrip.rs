@@ -15,8 +15,8 @@
 
 use dreamvm::__private::TurnByteScratch;
 use dreamvm::__private::core_bif::{
-    BifCtx, BifErr, BifVal, CoreBifEnv, CoreBifRegistration, PreparedReentrantBox,
-    ReentrantBifEntry, ReentrantBifSchedule, ReentrantStartErr, RegionOwnerBifExt,
+    BifErr, BifVal, CoreBifEnv, CoreBifRegistration, PreparedReentrantBox, ReentrantBifEntry,
+    ReentrantBifSchedule, ReentrantStartErr, RegionOwnerBifExt,
 };
 use dreamvm::__private::core_heap::RegionOwner;
 use dreamvm::__private::core_heap::binary::{alloc_binary_raw, read_binary};
@@ -32,6 +32,8 @@ use dreamvm::codec::raw::TurnDecoder;
 use dreamvm::codec::{Decode, Encode};
 use dreamvm::imports::{ImportError, beam_module};
 use dreamvm::prelude::{Atom, OwnedTerm, Vm, VmConfig};
+use dreamvm_core_bif::BIF_RAW;
+use dreamvm_core_bif::BifCtx;
 use dreamvm_liveview::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,7 +185,7 @@ inventory::submit! {
         reentrant: Some(ReentrantBifEntry {
             schedule: ReentrantBifSchedule::Async,
             start: |_, args, _, _, _| {
-                let id = args[0].raw().as_small().and_then(|id| u64::try_from(id).ok());
+                let id = args[0].raw(dreamvm_core_bif::BIF_RAW).as_small().and_then(|id| u64::try_from(id).ok());
                 id.and_then(|id| STARTED.lock().unwrap().as_mut()?.remove(&id))
                     .ok_or(ReentrantStartErr::Fast(BifErr::BadArg))
             },
@@ -229,10 +231,12 @@ fn invoke_core_bif<'call>(
     let vals: Vec<BifVal<'call>> = raw_args
         .iter()
         .copied()
-        .map(BifVal::from_raw_unchecked_call)
+        .map(|w| BifVal::from_raw_unchecked_call(BIF_RAW, w))
         .collect();
     let Some(entry) = bif.reentrant else {
-        return (bif.func)(&mut env, &vals).into_result().map(BifVal::raw);
+        return (bif.func)(&mut env, &vals)
+            .into_result()
+            .map(|w| w.raw(BIF_RAW));
     };
     let started = match (entry.start)(&mut env, &vals, self_pid, 0, entry.dev_entry_id) {
         Ok(started) => started,

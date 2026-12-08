@@ -1105,6 +1105,7 @@ name = "dreamvm-liveview"
 version = "0.1.0"
 dependencies = [
  "dreamvm",
+ "dreamvm-core-bif",
  "dreamvm-liveview-macro",
  "inventory",
 ]

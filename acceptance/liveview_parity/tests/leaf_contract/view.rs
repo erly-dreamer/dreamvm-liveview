@@ -68,7 +68,7 @@ mod pubsub {
     pub(super) fn subscribe(pubsub: Atom, topic: String) -> Atom;
 }
 
-#[bif(module = "leaf_contract_native", typed)]
+#[bif(module = "leaf_contract_native")]
 pub async fn twice(cx: &mut BifAsyncCtx<'_>, value: i64) -> Result<(Pid, i64), BifCallError> {
     cx.sleep(Duration::from_millis(5)).await?;
     let positive: i64 = cx.apply("erlang", "abs", &[value]).await?;

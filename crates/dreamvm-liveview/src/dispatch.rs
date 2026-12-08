@@ -1,6 +1,7 @@
 //! `dreamvm_liveview` BIFs: scoped argument projection, callback dispatch, and
 //! bounded Phoenix descriptors.
 
+use dreamvm_core_bif::BIF_RAW;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -184,7 +185,7 @@ impl<'a> TurnArgs<'a> {
                 .as_ref()
                 .map_or(&[][..], |ov| ov.words.as_slice()),
             bins: heap.bins,
-            atoms: env.atoms,
+            atoms: env.meta.atoms,
             args,
         }
     }
@@ -242,7 +243,7 @@ impl<'a> TurnArgs<'a> {
 
 fn raw_args<const N: usize>(args: &[BifVal<'_>]) -> Result<[RawWord; N], BifErr> {
     let args: &[BifVal<'_>; N] = args.try_into().map_err(|_| BifErr::BadArity)?;
-    Ok(args.each_ref().map(|arg| arg.raw()))
+    Ok(args.each_ref().map(|arg| arg.raw(BIF_RAW)))
 }
 
 type Callback = for<'a> fn(TurnArgs<'a>, &MountCtx<'a>) -> Result<StartedStep, ViewError>;
@@ -744,31 +745,32 @@ fn start_view(
 
 fn caller_pid(env: &CoreBifEnv<'_, '_, '_>) -> Pid {
     let local_info = env
+        .meta
         .atoms
         .node_table()
         .and_then(|nodes| nodes.local())
         .and_then(|(name, creation)| Atom::from_utf8(name.as_bytes()).ok().map(|a| (a, creation)));
     if let Some((ref local_atom, creation)) = local_info
-        && let Ok(pid) = local_raw_word_to_erly_pid(env.self_pid, local_atom, creation)
+        && let Ok(pid) = local_raw_word_to_erly_pid(env.meta.self_pid, local_atom, creation)
     {
         return pid;
     }
-    if env.self_pid.as_pid().is_none() {
+    if env.meta.self_pid.as_pid().is_none() {
         let read = env.turn_read();
         let scratch = TurnByteScratch::new();
-        let mut dec = TurnDecoder::new(&read, env.atoms, &scratch);
-        if let Some(nodes) = env.atoms.node_table() {
+        let mut dec = TurnDecoder::new(&read, env.meta.atoms, &scratch);
+        if let Some(nodes) = env.meta.atoms.node_table() {
             dec = dec.with_node_table(nodes);
         }
         if let Some((ref local_atom, creation)) = local_info {
             dec = dec.with_local_node(local_atom, creation);
         }
-        if let Ok(pid) = Pid::decode_beam(&dec, read.brand(env.self_pid)) {
+        if let Ok(pid) = Pid::decode_beam(&dec, read.brand(env.meta.self_pid)) {
             return pid;
         }
     }
     let fallback = atom("nonode@nohost");
-    local_raw_word_to_erly_pid(env.self_pid, &fallback, 0)
+    local_raw_word_to_erly_pid(env.meta.self_pid, &fallback, 0)
         .unwrap_or_else(|_| Pid::new(fallback, 0, 0, 0))
 }
 
@@ -1173,7 +1175,7 @@ fn template_header<'ctx, 'call, 'vm>(
     if let Err(err) = crate::render::metadata(segments, budget) {
         return BifRet::err(view_err_to_bif_err(err));
     }
-    let mut sink = BifCtxSink::new(env.ctx, env.atoms);
+    let mut sink = BifCtxSink::new(env.ctx, env.meta.atoms);
     let built = (|| -> Result<RawWord, EncodeError> {
         let segments = encode_statics(&mut sink, segments)?;
         let fingerprint = sink.write_i64(fingerprint as i64)?;
@@ -1181,7 +1183,7 @@ fn template_header<'ctx, 'call, 'vm>(
         sink.write_tuple(&[segments, fingerprint, root])
     })();
     match built {
-        Ok(raw) => BifRet::ok(BifVal::from_raw_unchecked_call(raw)),
+        Ok(raw) => BifRet::ok(BifVal::from_raw_unchecked_call(BIF_RAW, raw)),
         Err(err) => BifRet::err(encode_err_to_bif_err(err)),
     }
 }
@@ -1255,9 +1257,9 @@ fn render_view<'ctx, 'call, 'vm>(
         Ok(values) => values,
         Err(err) => return BifRet::err(view_err_to_bif_err(err)),
     };
-    let mut sink = BifCtxSink::new(env.ctx, env.atoms);
+    let mut sink = BifCtxSink::new(env.ctx, env.meta.atoms);
     match encode_dynamics(&mut sink, values) {
-        Ok(raw) => BifRet::ok(BifVal::from_raw_unchecked_call(raw)),
+        Ok(raw) => BifRet::ok(BifVal::from_raw_unchecked_call(BIF_RAW, raw)),
         Err(err) => BifRet::err(encode_err_to_bif_err(err)),
     }
 }
@@ -1319,7 +1321,7 @@ fn start_linked<'ctx, 'call, 'vm, const CALLBACK: usize>(
     }
     let mut raw = [RawWord::NIL; 6];
     for (word, arg) in raw.iter_mut().zip(args) {
-        *word = arg.raw();
+        *word = arg.raw(BIF_RAW);
     }
     let found = {
         let turn = TurnArgs::from_env(env, &raw[..args.len()]);

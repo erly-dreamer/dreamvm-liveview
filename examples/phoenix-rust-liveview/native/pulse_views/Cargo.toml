@@ -16,3 +16,4 @@ unsafe_code = "forbid"
 
 [patch.crates-io]
 dreamvm = { path = "../../../../../dreamvm/crates/dreamvm" }
+dreamvm-core-bif = { path = "../../../../../dreamvm/crates/dreamvm-core-bif" }

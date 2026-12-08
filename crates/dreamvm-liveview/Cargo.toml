@@ -19,6 +19,7 @@ beam_fixtures = [
 
 [dependencies]
 dreamvm = { version = "=0.1.0-dev", default-features = false, features = ["beam-core"] }
+dreamvm-core-bif = "=0.1.0-dev"
 dreamvm-liveview-macro.workspace = true
 inventory.workspace = true
 
