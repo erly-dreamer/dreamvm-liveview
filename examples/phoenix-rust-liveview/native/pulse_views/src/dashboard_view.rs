@@ -6,21 +6,12 @@
 use std::time::Duration;
 
 use dreamvm::bif::BifCallError;
-use dreamvm::imports::beam_module;
 use dreamvm::prelude::*;
 use dreamvm_liveview::prelude::*;
+use dreamvm_liveview::pubsub;
 
 use crate::components::{ServiceRow, filter_by_status};
 use crate::telemetry_service::{CollectorRequest, FleetReport};
-
-/// Phoenix's message bus, callable from Rust. `process` runs each call on the
-/// LiveView's own process, so that process becomes the subscriber.
-#[beam_module("Elixir.Phoenix.PubSub")]
-mod pubsub {
-    /// `Phoenix.PubSub.subscribe(pubsub, topic)`, which returns `:ok`.
-    #[import(process)]
-    pub fn subscribe(pubsub: Atom, topic: String) -> Atom;
-}
 
 /// Everything the page shows. `heex!` checks each `{@field}` against this
 /// struct when the crate compiles.
@@ -74,6 +65,13 @@ async fn ask_collector(
 
 pub struct PulseDashboard;
 
+#[derive(Field)]
+struct PulseUpdate {
+    service: String,
+    status: String,
+    p99_ms: i64,
+}
+
 impl LiveView for PulseDashboard {
     const NAME: &'static str = "pulse_dashboard";
     type Assigns = Dashboard;
@@ -81,7 +79,7 @@ impl LiveView for PulseDashboard {
     type Info = DashboardInfo;
 
     fn template() -> &'static Template<Dashboard> {
-        heex!(
+        const TEMPLATE: &Template<Dashboard> = heex!(
             Dashboard,
             r#"<main id="pulse">
                  <h1>Service pulse</h1>
@@ -102,7 +100,9 @@ impl LiveView for PulseDashboard {
                    <tbody id="services">{@rows}</tbody>
                  </table>
                </main>"#
-        )
+        );
+        const { TEMPLATE.assert_events_valid::<DashboardEvent>() };
+        TEMPLATE
     }
 
     // Step 1: subscribe to samples and ask the collector for measurements.
@@ -124,7 +124,7 @@ impl LiveView for PulseDashboard {
                 // With no collector there is no page to show: `?` fails the
                 // mount, and Phoenix shows its error page.
                 let report = ask_collector(ctx, CollectorRequest::Current).await?;
-                Ok(ViewReady::new(Dashboard::new(report, "all".to_owned())?))
+                Ok(ctx.ready(Dashboard::new(report, "all".to_owned())?))
             })
         }))
     }
@@ -142,7 +142,7 @@ impl LiveView for PulseDashboard {
                 }
                 page.rows = filter_by_status(&page.fleet, &status)?;
                 page.status_filter = status;
-                Ok(ViewReady::new(page))
+                Ok(ctx.ready(page))
             }
             // Step 3: ask the collector to close this round.
             DashboardEvent::Refresh => {
@@ -155,7 +155,7 @@ impl LiveView for PulseDashboard {
                 }
                 // Answer the browser's submit with the round it now shows.
                 let round = page.round;
-                Ok(ViewReady::new(page).reply([("round", round)])?)
+                Ok(ctx.ready(page).reply(payload! { "round" => round })?)
             }
         }
     }
@@ -164,7 +164,7 @@ impl LiveView for PulseDashboard {
     async fn handle_info(
         info: DashboardInfo,
         mut page: Dashboard,
-        _ctx: &mut ViewCtx<'_>,
+        ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<Dashboard>, LiveViewError> {
         let DashboardInfo::Sample {
             service,
@@ -172,20 +172,21 @@ impl LiveView for PulseDashboard {
         } = info;
         // A latency below zero is a broken measurement; leave the page as is.
         if latency_ms < 0 {
-            return Ok(ViewReady::new(page));
+            return Ok(ctx.ready(page));
         }
-        let mut fleet = page.fleet.rows().to_vec();
-        let Some((_, row)) = fleet.iter_mut().find(|(_, row)| row.id == service) else {
-            return Ok(ViewReady::new(page)); // not a service on this page
+        let Some(row) = page.fleet.iter_values_mut().find(|row| row.id == service) else {
+            return Ok(ctx.ready(page));
         };
         *row = row.with_sample(latency_ms)?;
-        let update = [
-            ("service", Value::from(service)),
-            ("status", Value::from(row.status.clone())),
-            ("p99_ms", Value::from(row.p99_ms)),
-        ];
-        page.fleet = KeyedRows::new(fleet)?;
+        ctx.push_event_record(
+            "pulse-updated",
+            &PulseUpdate {
+                service,
+                status: row.status.clone(),
+                p99_ms: row.p99_ms,
+            },
+        )?;
         page.rows = filter_by_status(&page.fleet, &page.status_filter)?;
-        Ok(ViewReady::new(page).push_event("pulse-updated", update)?)
+        Ok(ctx.ready(page))
     }
 }

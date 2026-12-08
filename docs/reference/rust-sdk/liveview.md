@@ -37,10 +37,19 @@ adapter's flash and stream behavior on LiveView 1.1.30 and 1.2.14.
 
 Every projection and render phase is bounded by `dreamvm_liveview::Limits`
 (enforced through `ProjectionBudget`). Checked arithmetic rejects overflow, and
-breaching any ceiling returns `ViewError::LimitExceeded` before allocating or
-publishing partial output. At the linked BEAM boundary, `ViewError::LimitExceeded`
-and `ViewError::AllocationRefused` raise `system_limit`, while malformed wire
-arguments, invalid fields, and unrecognized views or events raise `badarg`.
+A ceiling failure returns a `ViewError` with kind
+`ViewErrorKind::LimitExceeded` before allocation or publication. Dispatch
+reports bounded field, event, or limit details when available. Budget and
+allocation refusals raise `system_limit`. Malformed wire arguments, invalid
+fields, and unrecognized views or client events raise `badarg`.
+Unknown server-message tags are ignored.
+
+Override `LiveView::limits()` to lower the defaults below. The same ceilings
+apply to input projection, output publication, template rendering, and
+stream operations. Build results with `ctx.ready(assigns)` in async callbacks
+or `ctx.view_ready(assigns)` in mount and params callbacks to apply the view's
+limits while staging effects. Standalone builders use the host defaults
+unless constructed with `with_limits`.
 
 | Limit field | Default value | Scope and accounting |
 | --- | --- | --- |
@@ -96,18 +105,21 @@ time, reject unsupported constructs during macro expansion, and produce a
   (`attr={@field}`), never a quoted interpolation such as `class="{@field}"`.
 - `LiveView::template()` roots must have `ContentContext::Html`. Inserting a
   `Component<A>` or `KeyedRows<A>` whose compiled outer context does not match
-  its parent slot returns `ViewError::InvalidContext` before publication.
+  its parent slot returns `ViewErrorKind::InvalidContext` before publication.
 - SVG `<title>` and `<desc>` elements have `TextOnly` content context: they
   accept escaped scalars (`String`, signed/unsigned integers, finite `f64`,
   `bool`) and reject all structural children (including empty `KeyedRows`) with
-  `ViewError::InvalidContext`.
+  `ViewErrorKind::InvalidContext`.
 
 ### Dynamic attribute and content allowlists
 
 | Position / attribute context | Allowed Rust type and encoding |
 | --- | --- |
-| Text content (HTML text, SVG `<text>`, `<tspan>`, `<title>`, `<desc>`) | Escaped `String`, `i8`..`i64`, `isize`, `u8`..`u64`, `usize`, finite `f64`, or `bool` (plus matching `Component<A>`, `Option<Component<A>>`, or `KeyedRows<A>` in HTML/SVG slots, excluding `TextOnly` `<title>`/`<desc>`). |
-| Escaped double-quoted text attributes: `id`, `class`, `title`, `name`, `value`, `aria-*`, `data-*`, `phx-value-*` | Any `AttributeText` (`String`, signed/unsigned integers, finite `f64`, `bool`, or custom closed enum). Emits escaped double-quoted values (`aria-*` booleans emit textual `"true"`/`"false"`, not presence attributes). |
+| Text content (HTML text, SVG `<text>`, `<tspan>`, `<title>`, `<desc>`, and HTML `<textarea>`) | Escaped strings, integers, finite floats, and booleans. Ordinary HTML or SVG content can also contain matching `Component<A>` and `KeyedRows<A>` values. `<title>`, `<desc>`, and `<textarea>` slots take scalar text. |
+| Escaped double-quoted text attributes | `AttributeText` supports scalars, `ClassList`, and custom field types. Includes `id`, `class`, `title`, `name`, `value`, `aria-*`, `data-*`, `phx-value-*`, and the HTML attributes listed below. |
+| HTML `target` on links and forms, and `type` on inputs | `Target` and `InputType` select supported values. |
+| SVG `<use>` and gradient references | `SvgFragment` accepts a local `#identifier`. |
+| HTML fragment content | `SafeFragment` composes escaped text, emphasis, links with a typed `Href`, and ordered or unordered lists. |
 | HTML presence boolean attributes (HTML context only; 25 attributes) | `bool`. `true` emits the presence attribute (` disabled`); `false` emits an empty binary. |
 | Checked routes: `action` | `InternalRoute`, HTML-escaped in double quotes. |
 | Checked routes: `href` | Any `AttributeHref`: `InternalRoute`, `ExternalUrl`, or `Href` (internal path, `#`/`?` fragment, or external `http(s)://` URL), HTML-escaped in double quotes. |
@@ -117,7 +129,17 @@ time, reject unsupported constructs during macro expansion, and produce a
 | SVG `transform` (SVG context only) | `Translate { x, y }` (emits `translate(x y)` only; no arbitrary transform strings). |
 | SVG `<path d>` (SVG context only) | `SvgPath` (bounded SVG 1.1 path-data grammar, max 65 536 bytes; validates commands, argument counts, finite floats, nonneg arc radii; empty `""` disables drawing). `SvgPath::parse_strict` returns `SvgPathError` with byte offset. |
 
-Every attribute type above also accepts `Option<T>`: `Some(value)` renders
+Escaped HTML text attributes also include `placeholder`, `alt`, `for`, `role`,
+`tabindex`, `min`, `max`, `step`, `pattern`, `autocomplete`, `inputmode`,
+`rows`, `cols`, `colspan`, `rowspan`, `rel`, `lang`, `dir`, `phx-debounce`,
+`phx-throttle`, `phx-target`, and `phx-update`. A stream container declares
+`phx-update="stream"` statically.
+
+A textarea slot occupies the full body, as in
+`<textarea>{@body}</textarea>`. Its escaped text preserves a leading newline
+when the browser parses the initial HTML or applies a patch.
+
+Each dynamic attribute type also accepts `Option<T>`: `Some(value)` renders
 normally, `None` omits the entire attribute (emitting an empty binary in the
 dynamic slot). For `Option<bool>` on a presence attribute like `disabled`,
 `Some(false)` also omits the attribute (identical to `None`), while
@@ -168,7 +190,7 @@ rows without inserting any.
 
 For deletion, derive the stream-scoped DOM ID from an application key on
 the server. Empty IDs, IDs longer than 65,536 bytes, and IDs containing
-Unicode whitespace or control characters return `ViewError::InvalidField`.
+Unicode whitespace or control characters return `ViewErrorKind::InvalidField`.
 
 | Container | Rows owned by | Rust access | Use when |
 |---|---|---|---|
@@ -193,11 +215,15 @@ respectively), since Phoenix owns those socket assigns.
   `li`, `dl`, `dt`, `dd`, `pre`, `code`, `blockquote`, `h1`..`h6`, `strong`,
   `em`, `b`, `i`, `u`, `s`, `small`, `sub`, `sup`, `mark`, `abbr`, `cite`, `q`,
   `samp`, `kbd`, `var`, `time`, `address`, `details`, `summary`, `dialog`,
-  `hr`, `br`, `wbr`, `img`, `figure`, `figcaption`, plus `<svg>` switching
-  descendants to SVG context).
+  `hr`, `br`, `wbr`, `img`, `figure`, `figcaption`, `canvas`, `video`,
+  `audio`, `picture`, `source`, `ins`, `del`, `dfn`, `data`, `search`,
+  `bdi`, and `bdo`). An `<svg>` element switches its descendants to SVG
+  context.
 - **SVG element allowlist:** `svg`, `a`, `g`, `path`, `line`, `polyline`,
   `polygon`, `rect`, `circle`, `ellipse`, `text`, `tspan`, `title`, `desc`,
-  `defs`, `marker`, `clippath`.
+  `defs`, `marker`, `clipPath`, `mask`, `use`, `symbol`, `linearGradient`,
+  `radialGradient`, and `stop`. The grammar checks each attribute against its
+  element. Paint and mask references use local `url(#identifier)` values.
 - **Disallowed elements and constructs:** `script`, `style`, `xmp`, `iframe`,
   `noembed`, `noframes`, `plaintext`, `noscript`, `math`, `foreignObject`,
   document roots (`html`, `head`, `body`), HTML `<title>`, unknown or custom
@@ -205,8 +231,8 @@ respectively), since Phoenix owns those socket assigns.
   self-closing non-void HTML elements (such as `<div/>`), markup declarations
   (`<!...>`), processing instructions (`<?...>`), and comments outside the
   well-formed `<!-- text -->` subset (leading `>` or `-`, nested `--`, or
-  `{@` slots inside comments are rejected). Static `<textarea>` bodies cannot
-  contain `{@` slots.
+  `{@` slots inside comments are rejected). Alpine `x-*` attributes and
+  dynamic `phx-hook` are outside the template grammar.
 
 ## `InternalRoute` validation matrix
 
@@ -216,7 +242,7 @@ never an authorization capability.
 
 | Input component or syntax | Policy |
 | --- | --- |
-| Prefix and length | Must start with a single `/` and be at most `65,536` bytes. Network-path (`//...`), scheme/authority (`https://...`, `javascript:...`), and relative paths are rejected with `ViewError::InvalidRoute`. |
+| Prefix and length | Must start with a single `/` and be at most `65,536` bytes. Network-path (`//...`), scheme/authority (`https://...`, `javascript:...`), and relative paths are rejected with `ViewErrorKind::InvalidRoute`. |
 | Path (before first literal `?` or `#`) | Rejects percent-encoded slash (`%2F`/`%2f`) and percent-encoded backslash (`%5C`/`%5c`). `InternalRoute::from_segments` percent-encodes each segment and still enforces path restrictions (segments containing `/` or `\` are rejected). |
 | Query (after literal `?` up to `#`) | Permits well-formed `%5C` and `%5c` as data; preserves admitted bytes verbatim without decoding or rewriting hex case. |
 | Fragment (after literal `#`, including later `?`) | Permits well-formed `%5C` and `%5c` as data without reinterpreting it as query parameters. |
@@ -239,8 +265,8 @@ each declared field via `read_named_field` against the shared
 | --- | --- |
 | Atom key only | Decode value with the field's `Field` implementation. |
 | UTF-8 binary key only | Decode value with the field's `Field` implementation. |
-| Both atom and binary aliases present | Reject with `ViewError::InvalidField`, even when both values are equal or `nil`. |
-| Neither alias present | Invoke `Field::missing`: `Option<T>` becomes `None`; required fields fail with `ViewError::InvalidField`. |
+| Both atom and binary aliases present | Reject with `ViewErrorKind::InvalidField`, even when both values are equal or `nil`. |
+| Neither alias present | Invoke `Field::missing`: `Option<T>` becomes `None`; required fields fail with `ViewErrorKind::InvalidField`. |
 
 Additional rules:
 
@@ -289,7 +315,7 @@ any other shape reports a generic `WrongType`.
   `Ok(None)`; required types fail). `ctx.try_host_assign::<T>("key")` returns
   `HostAssign::Absent`, `HostAssign::Nil`, or `HostAssign::Present(val)`,
   classifying the map entry before decoding. Keys longer than 255 characters
-  return `ViewError::InvalidField`. Available in `mount` and `handle_params`.
+  return `ViewErrorKind::InvalidField`. Available in `mount` and `handle_params`.
 - **Flash ops:** `ctx.put_flash("kind", "message")`, `ctx.clear_flash()`, and
   `ctx.clear_flash_key("kind")` queue ordered `FlashOp` values applied by the
   adapter before navigation. Both `ctx.ready(assigns)` and `async_step` carry
@@ -328,7 +354,7 @@ any other shape reports a generic `WrongType`.
 - **Single navigation action per `ViewEffects`:** `ViewEffects` carries ordered
   `push_event` calls and at most one navigation (`push_patch` or
   `push_navigate` to an `InternalRoute` with `replace: bool`). Attempting to
-  queue a second navigation returns `ViewError::MultipleNavigation`.
+  queue a second navigation returns `ViewErrorKind::MultipleNavigation`.
 - **Error types:** `ViewError`, `LiveViewError`, and `ListVisitError<E>`
   implement human-readable `Display` and `std::error::Error` (with `source()`
   on `LiveViewError` and `ListVisitError::Visitor`).
@@ -338,8 +364,29 @@ any other shape reports a generic `WrongType`.
   `EventOutcome::NoReply`.
 - **Disconnected SSR fast path for `KeyedRows<A>`:** `Template::render_html`
   and disconnected HTTP renders (`__dreamvm_connected__: false` with
-  `track: false`) still enforce `KeyedRows` bounds and `ViewError::DuplicateKey`
+  `track: false`) still enforce `KeyedRows` bounds and `ViewErrorKind::DuplicateKey`
   validation, while skipping per-row key/snapshot diff baseline cloning.
+
+## Authoring helpers
+
+- `payload! { "count" => count, "filter" => &filter }` gives reply and push
+  builders a heterogeneous payload. Each expression is evaluated once.
+  Borrowed text is copied after admission and Phoenix applies the last value
+  for a duplicate key. `reply_record` and `push_event_record` accept named
+  `Field` records on `ViewCtx` and `ViewReady`.
+- `#[assigns(beam_codec)]` and `#[field(beam_codec)]` opt into native
+  `dreamvm::codec::{Encode, Decode}` implementations. The native codec omits
+  absent `Option<T>` fields. LiveView assigns continue to write `nil` for
+  those fields so Phoenix can clear the previous value.
+- `KeyedRows::get_mut` and `iter_values_mut` expose mutable values while the
+  collection retains each key and the original row order.
+- `ViewCtx::try_extension::<T>()` reads a VM extension and reports a
+  dev-reload restriction. `pubsub::subscribe` subscribes the current
+  Phoenix process when called from a connected callback.
+- `Template::static_events()` lists literal Phoenix event bindings.
+  `Template::assert_events_valid::<Event>()` can run in a const block to
+  check them against the derived event names. `LiveView::assert_events_valid()`
+  checks the view's template when called from Rust.
 
 ## Related reading
 

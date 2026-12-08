@@ -14,9 +14,26 @@ const {chromium} = require(process.env.DREAMVM_PLAYWRIGHT_MODULE || 'playwright'
   const clickWithoutBlur=async(selector)=>page.evaluate(selector=>document.querySelector(selector).click(),selector);
   const ids=()=>page.locator('#rows > li').evaluateAll(rows=>rows.map(row=>row.id));
   try {
+    if (url.pathname === '/structure') {
+      const staticPage = await browser.newContext({ignoreHTTPSErrors:true, javaScriptEnabled:false});
+      try {
+        const disconnected = await staticPage.newPage();
+        await disconnected.goto(url.href);
+        assert.equal(await disconnected.locator('#textarea-body').inputValue(), '\n</textarea><b>initial</b>');
+        assert.equal(await disconnected.locator('#textarea-body + b').count(), 0);
+      } finally {
+        await staticPage.close();
+      }
+    }
     await page.goto(url.href);
     await connected();
     assert.equal(await page.locator('#label').textContent(),'<Rust & Phoenix>');
+    if (url.pathname === '/structure') {
+      assert.equal(await page.locator('#textarea-body').inputValue(), '\n</textarea><b>initial</b>');
+      await page.locator('#update-textarea').click();
+      await page.waitForFunction(value => document.querySelector('#textarea-body').value === value, '\n</textarea><b>patched</b>');
+      assert.equal(await page.locator('#textarea-body + b').count(), 0);
+    }
     const owner=await page.locator('#structure-owner').textContent();
     // Ordinary HTML bracket names are serialized by Phoenix into nested binary-keyed maps.
     const nestedLabel='nested "record" <img src=x onerror=alert(1)> & path\\part';

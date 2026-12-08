@@ -58,7 +58,7 @@ impl LiveView for Counter {
         mut assigns: CounterAssigns,
         _ctx: &mut ViewCtx<'_>,
     ) -> Result<ViewReady<CounterAssigns>, LiveViewError> {
-        assigns.count = count.parse().map_err(|_| ViewError::InvalidField)?;
+        assigns.count = count.parse().map_err(|_| ViewError::invalid_field())?;
         Ok(ViewReady::new(assigns))
     }
 }
@@ -97,19 +97,12 @@ Rust service. Deriving `Assigns` on `AlertDraft` decodes the nested inputs
 ```rust
 use std::time::Duration;
 
-use dreamvm::imports::beam_module;
 use dreamvm::prelude::*;
 use dreamvm_liveview::prelude::*;
+use dreamvm_liveview::pubsub;
 
-// `process` runs the call on the LiveView's own process, which makes that
-// process the subscriber.
-#[beam_module("Elixir.Phoenix.PubSub")]
-mod pubsub {
-    #[import(process)]
-    pub fn subscribe(pubsub: Atom, topic: String) -> Atom;
-}
-
-#[derive(Assigns, Decode, Encode)]
+#[derive(Assigns)]
+#[assigns(beam_codec)]
 struct AlertDraft {
     label: String,
     note: Option<String>,

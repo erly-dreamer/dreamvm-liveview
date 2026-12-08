@@ -88,6 +88,7 @@ struct State {
     disabled: bool,
     label: String,
     draft: String,
+    textarea_body: String,
     route: String,
     opaque_destination: InternalRoute,
     opaque_value: String,
@@ -111,6 +112,7 @@ enum Event {
     Insert,
     Delete,
     Edit { value: String },
+    UpdateTextarea,
     Host { value: String },
     Patch,
     Navigate,
@@ -190,7 +192,7 @@ impl LiveView for Structural {
     fn template() -> &'static Template<State> {
         heex!(
             State,
-            r#"<section id="structure"><div id="structure-owner">{@owner}</div><button id="toggle" disabled={@disabled} phx-click="toggle">Toggle</button><button id="availability" phx-click="toggle">Availability</button><div id="label">{@label}</div><form id="form" phx-change="edit" phx-submit="host"><input id="draft" name="value" value={@draft}><button>Submit</button></form><div id="route">{@route}</div><a id="opaque-link" href={@opaque_destination}>Selected identity</a><form id="opaque-action" action={@opaque_destination}></form><pre id="opaque-value">{@opaque_value}</pre><span id="opaque-fragment">{@opaque_fragment}</span><form id="opaque-patch" phx-submit="opaque_patch"><input name="destination"><button>Patch identity</button></form><form id="opaque-navigate" phx-submit="opaque_navigate"><input name="destination"><button>Navigate identity</button></form>{@detail}<ul id="rows">{@rows}</ul><div id="notice">{@notice}</div><svg viewBox={@view_box}><title>{@label}</title>{@shape}<g id="svg-rows">{@svg_rows}</g></svg><form id="nested-form" phx-submit="nested"><label>Nested label <input id="nested-label" name="draft[label]" required="required" maxlength="256"></label><label>Nested count <input id="nested-count" name="draft[limits][count]" type="number" min="1" max="10" value="2" required="required"></label><label><input id="nested-note" type="checkbox" name="draft[note]" value="remember">Remember</label><button>Submit nested form</button></form><span id="nested-result">{@nested_label}</span><span id="nested-result-count">{@nested_count}</span><span id="nested-result-note">{@nested_note}</span><button phx-click="detail">Detail</button><button phx-click="reorder">Reorder</button><button phx-click="insert">Insert</button><button phx-click="delete">Delete</button><button phx-click="patch">Patch</button><button phx-click="navigate">Navigate</button></section>"#
+            r#"<section id="structure"><div id="structure-owner">{@owner}</div><button id="toggle" disabled={@disabled} phx-click="toggle">Toggle</button><button id="availability" phx-click="toggle">Availability</button><div id="label">{@label}</div><form id="form" phx-change="edit" phx-submit="host"><input id="draft" name="value" value={@draft}><button>Submit</button></form><textarea id="textarea-body">{@textarea_body}</textarea><button id="update-textarea" phx-click="update_textarea">Update text</button><div id="route">{@route}</div><a id="opaque-link" href={@opaque_destination}>Selected identity</a><form id="opaque-action" action={@opaque_destination}></form><pre id="opaque-value">{@opaque_value}</pre><span id="opaque-fragment">{@opaque_fragment}</span><form id="opaque-patch" phx-submit="opaque_patch"><input name="destination"><button>Patch identity</button></form><form id="opaque-navigate" phx-submit="opaque_navigate"><input name="destination"><button>Navigate identity</button></form>{@detail}<ul id="rows">{@rows}</ul><div id="notice">{@notice}</div><svg viewBox={@view_box}><title>{@label}</title>{@shape}<g id="svg-rows">{@svg_rows}</g></svg><form id="nested-form" phx-submit="nested"><label>Nested label <input id="nested-label" name="draft[label]" required="required" maxlength="256"></label><label>Nested count <input id="nested-count" name="draft[limits][count]" type="number" min="1" max="10" value="2" required="required"></label><label><input id="nested-note" type="checkbox" name="draft[note]" value="remember">Remember</label><button>Submit nested form</button></form><span id="nested-result">{@nested_label}</span><span id="nested-result-count">{@nested_count}</span><span id="nested-result-note">{@nested_note}</span><button phx-click="detail">Detail</button><button phx-click="reorder">Reorder</button><button phx-click="insert">Insert</button><button phx-click="delete">Delete</button><button phx-click="patch">Patch</button><button phx-click="navigate">Navigate</button></section>"#
         )
     }
     fn mount(
@@ -210,6 +212,7 @@ impl LiveView for Structural {
             disabled: false,
             label: "<Rust & Phoenix>".into(),
             draft: "initial".into(),
+            textarea_body: "\n</textarea><b>initial</b>".into(),
             route: "/".into(),
             opaque_destination: InternalRoute::parse("/")?,
             opaque_value: String::new(),
@@ -261,6 +264,7 @@ impl LiveView for Structural {
                 state.nested_note = draft.note.unwrap_or_else(|| "absent".into());
             }
             Event::Toggle => state.disabled = !state.disabled,
+            Event::UpdateTextarea => state.textarea_body = "\n</textarea><b>patched</b>".into(),
             Event::Detail => {
                 state.detail = if state.detail.is_some() {
                     None
