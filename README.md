@@ -1,26 +1,34 @@
 # DreamVM LiveView
 
-Write typed Phoenix LiveView callbacks and checked HTML and SVG templates in
-Rust. [DreamVM](https://github.com/erly-dreamer/dreamvm) runs the Rust callbacks
-on the Phoenix channel process, and Phoenix manages the socket and sends diffs
-to the browser.
+Write a Phoenix LiveView's state, callbacks, and HTML or SVG templates in
+Rust. When a visitor submits a form, Rust handles the event on the LiveView's
+own process and Phoenix sends the changed parts of the page to the browser.
 
 ## Use in a Phoenix application
 
-The 0.1 release uses `dreamvm-liveview = "0.1"` from crates.io once the DreamVM
-SDK and LiveView crates are published. The crate re-exports its macros and
-declares the BEAM companion fixtures that the DreamVM CLI loads.
+Add the crates (Rust libraries) to the view's `Cargo.toml`, the file that
+tells Cargo what to build. The LiveView crate includes the template macros
+and the Elixir adapter that connects your view to Phoenix.
 
-- [Phoenix LiveView guide](docs/guides/phoenix-liveview.md)
-- [Rust SDK reference](docs/reference/rust-sdk/liveview.md)
-- [Runnable Phoenix and Rust dashboard](examples/phoenix-rust-liveview/)
+```toml
+[dependencies]
+dreamvm = "0.1"
+dreamvm-liveview = "0.1"
+```
+
+- Follow the [LiveView book](docs/guides/liveview/README.md) to mount a Rust
+  page, handle forms, render rows, and test the result.
+- Run the [Pulse dashboard](examples/phoenix-rust-liveview/README.md) to
+  filter live service measurements and watch a broadcast update a chart.
+- Look up callback signatures, template syntax, and size limits in the
+  [Rust SDK reference](docs/reference/rust-sdk/liveview.md).
 
 ## Develop from source
 
-Place the DreamVM checkout alongside this repository as `../dreamvm`. Cargo
-patches resolve the pre-release DreamVM SDK from that checkout. Install the
-pinned toolchain with `mise install`. Run the checks from the repository root
-with the shared build environment below.
+For this checkout, place the [DreamVM repository](https://github.com/erly-dreamer/dreamvm)
+beside it as `../dreamvm` so Cargo can resolve the workspace dependencies.
+Install the pinned tools with `mise install`, then run the checks from this
+repository's root.
 
 ```sh
 export CARGO_TARGET_DIR="$HOME/dream-liveview-disk"
@@ -30,5 +38,5 @@ mkdir -p "$TMPDIR"
 mise exec -- just check
 ```
 
-For the wire, browser, flash, and stream checks, see the
-[LiveView parity harness](acceptance/liveview_parity/README.md).
+The [LiveView parity harness](acceptance/liveview_parity/README.md) compares
+what the browser receives from Rust and Elixir views.
