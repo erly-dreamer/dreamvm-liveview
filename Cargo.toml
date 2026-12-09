@@ -33,10 +33,3 @@ missing_panics_doc = "warn"
 opt-level = 1
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
-
-# Resolve the pre-release DreamVM SDK from a sibling checkout until publication.
-[patch.crates-io]
-dreamvm = { path = "../dreamvm/crates/dreamvm" }
-dreamvm-core-bif = { path = "../dreamvm/crates/dreamvm-core-bif" }
-dreamvm-host-runtime = { path = "../dreamvm/crates/dreamvm-host-runtime" }
-erly-beam = { path = "../dreamvm/crates/erly-beam" }

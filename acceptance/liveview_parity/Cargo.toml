@@ -24,10 +24,3 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 
 [lints.rust]
 unsafe_code = "forbid"
-
-# Cargo reads patches from the root of this standalone harness.
-[patch.crates-io]
-dreamvm = { path = "../../../dreamvm/crates/dreamvm" }
-dreamvm-core-bif = { path = "../../../dreamvm/crates/dreamvm-core-bif" }
-dreamvm-host-runtime = { path = "../../../dreamvm/crates/dreamvm-host-runtime" }
-dreamvm-test = { path = "../../../dreamvm/crates/dreamvm-test" }
